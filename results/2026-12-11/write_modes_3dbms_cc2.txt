@@ -1,0 +1,1251 @@
+Three write modes, three DBMS, cc2 (container sysbench-nvme), 2026-12-11
+
+Mode 1, synchronous commit:  fb1 Forced Writes ON | my1 innodb_flush_log_at_trx_commit=1 | pg1 synchronous_commit=on
+Mode 2, flush by timer:      fb2 Forced Writes OFF, MaxUnflushedWriteTime=1 | my2 ..=2 | pg2 synchronous_commit=off
+Mode 3, upper limit:         fb3 Forced Writes OFF, MaxUnflushedWriteTime=-1 (no flush) | my0 ..=0 | (pg2)
+Firebird 5.0.4.1812 SuperServer (a copy of the installed release on its own port), UseFileSystemCache=true in all modes,
+MaxUnflushedWrites=-1. MariaDB 11.8.6, innodb_log_file_size=1G. PostgreSQL 17.11, max_wal_size=1GB.
+Cache 1600 MB for every DBMS (Firebird 102400 x 16K pages). fsync=on in PostgreSQL in every mode.
+
+The modes are similar, not equal:
+- MaxUnflushedWriteTime=1 gives a flush every 2 seconds (cch.cpp: now - last_flushed_write > 1, in whole seconds); measured
+  with an fsync log (see "Flush rate"). The value 0 gives one flush per second (label fb2z, checked in 4 cases).
+- Firebird flushes in the next commit, not in the background. Without new commits the last pages are not flushed by the server.
+- Firebird has no log. With Forced Writes OFF the order of page writes between two flushes is not guaranteed.
+
+Driver: firebird-sysbench master 5c026be (sysbench 1.1.0-5c026be) for all DBMS.
+Firebird options: --firebird-autocommit=server --firebird-stats=on.
+Method: TCP 127.0.0.1 without encryption for all (PostgreSQL: --pgsql-sslmode=disable; WireCrypt=Disabled; no TLS in the sysbench
+connections to MariaDB, checked with Ssl_accepts). Servers pinned to CPUs 0-2,6-8, sysbench to 3-5,9-11. 4 tables x 1M rows.
+Golden copy and warm cache before each write run, once per block before the read tests. --warmup-time=10 --time=30.
+Before each run: sync, then wait until a synchronous 16 KB write takes less than 500 us (column lat).
+2 passes, the second in reverse order of the configurations; pass 3 where they differ by more than 10 %.
+Value = mean of 2 passes or median of 3 and more.
+
+=== Summary, TPS (QPS for oltp_point_select)
+
+--- oltp_point_select
+thr        fb1       my1       pg1       fb2       my2       pg2       fb3       my0
+  1     21,254    23,355    30,591    21,196    23,255    30,494    21,183    23,152
+  4     67,461    72,236   101,436    69,158    74,995    99,695    70,437    74,468
+ 16     98,712   118,895   161,241    98,987   116,820   163,462    96,306   119,184
+
+--- oltp_read_only
+thr        fb1       my1       pg1       fb2       my2       pg2       fb3       my0
+  1        562       999     1,235       751     1,009     1,235       744     1,010
+  4      1,782     3,002     3,927     2,245     3,082     3,823     2,279     3,077
+ 16      2,472     4,278     5,582     3,027     4,273     5,659     2,961     4,390
+
+--- oltp_read_write
+thr        fb1       my1       pg1       fb2       my2       pg2       fb3       my0
+  1        163       499       665       587       749       986       602       786
+  4        281     1,722     2,129     1,755     2,470     3,051     1,809     2,532
+ 16        391     3,252     3,840     2,233     3,341     4,001     2,299     3,381
+
+--- oltp_update_non_index
+thr        fb1       my1       pg1       fb2       my2       pg2       fb3       my0
+  1        643     2,154     2,373    12,224    15,650    20,794    13,407    18,436
+  4      1,061     4,846     5,333    35,455    48,403    61,883    35,039    57,972
+ 16        946    17,507    16,473    21,675    65,037    82,166    20,564    81,148
+ 64      1,000    50,856    22,458    20,736    62,164    68,111    21,651    77,801
+
+--- oltp_update_index
+thr        fb1       my1       pg1       fb2       my2       pg2       fb3       my0
+  1        422     1,815     2,042    10,642     9,718    17,761    12,043    13,080
+  4        726     3,998     5,219    28,493    31,415    45,551    29,162    32,502
+ 16        724    14,797    12,511    19,754    46,874    61,456    18,657    76,738
+ 64        830    18,824    19,204    17,968    54,163    61,013    17,388    75,644
+
+--- oltp_delete
+thr        fb1       my1       pg1       fb2       my2       pg2       fb3       my0
+  1        682     1,946     2,231    12,223    17,678    25,397    16,184    20,528
+  4      1,486     4,364     5,525    45,548    57,623    86,990    46,163    67,096
+ 16      1,481    20,031    20,754    40,598    76,266   120,445    40,511    99,522
+
+--- oltp_insert
+thr        fb1       my1       pg1       fb2       my2       pg2       fb3       my0
+  1        374     2,147     2,431     8,230    16,892    16,718     8,357    20,006
+  4        882     4,672     5,653    24,720    48,437    55,083    23,861    61,388
+ 16        917    16,522    21,232    24,580    66,710    76,252    24,540    84,475
+ 64      1,001    55,272    43,775    20,669    59,728    67,456    20,993    67,943
+
+=== MaxUnflushedWriteTime=0 (fb2z) against 1 (fb2)
+oltp_update_non_index     1    10,584    12,224
+oltp_update_non_index    16    21,231    21,675
+oltp_insert               1     7,722     8,230
+oltp_insert              16    24,576    24,580
+
+=== oltp_read_only, Forced Writes ON: --firebird-begin-tpb=snapshot-ro (extra runs), default snapshot-rw in fb1 above
+OK pro1 fb1 oltp_read_only 1 tps 749.80 p95 1.50 ign 0 fatal 0 rc 0 lat 441 gc - after - pw 0.00 02:49:14
+OK pro1 fb1 oltp_read_only 4 tps 2277.21 p95 1.96 ign 0 fatal 0 rc 0 lat 465 gc - after - pw 0.00 02:49:54
+OK pro1 fb1 oltp_read_only 16 tps 3045.86 p95 6.67 ign 0 fatal 0 rc 0 lat 347 gc - after - pw 0.00 02:50:35
+OK pro2 fb1 oltp_read_only 1 tps 743.10 p95 1.52 ign 0 fatal 0 rc 0 lat 380 gc - after - pw 0.00 02:51:15
+OK pro2 fb1 oltp_read_only 4 tps 2267.73 p95 1.96 ign 0 fatal 0 rc 0 lat 343 gc - after - pw 0.00 02:51:55
+OK pro2 fb1 oltp_read_only 16 tps 3061.05 p95 6.55 ign 0 fatal 0 rc 0 lat 367 gc - after - pw 0.00 02:52:36
+
+A read-write transaction writes the header page at start. With Forced Writes ON this is one synchronous write per transaction,
+also in a read-only test. snapshot-ro does not write it.
+
+=== PostgreSQL oltp_point_select with and without TLS (sslmode, threads, QPS, TLS version of the sessions)
+The run of 2026-11-04 used the default sslmode=prefer with ssl=on, so its PostgreSQL numbers include TLS.
+disable 1 30959.75 none
+disable 16 167047.64 none
+prefer 1 21626.46 TLSv1.3
+prefer 16 120931.77 TLSv1.3
+disable 1 30396.83 none
+disable 16 167127.00 none
+prefer 1 22342.83 TLSv1.3
+prefer 16 120646.31 TLSv1.3
+
+=== Flush rate, oltp_update_non_index, 16 threads
+Firebird and PostgreSQL, 12 s of a run (PostgreSQL: pg_stat_wal.wal_sync):
+fb1 flushes in 12 s: 0 tps 1114.08
+fb2 flushes in 12 s: 6 tps 23423.47
+fb3 flushes in 12 s: 0 tps 19086.81
+pg1 flushes in 12 s: 26583 tps 17051.93
+pg2 flushes in 12 s: 1218 tps 77032.75
+fb2z flushes in 12 s: 12 tps 26914.05
+MariaDB, status counters at the start (a) and the end (b) of 12 s:
+my1 a COM_UPDATE=78594,INNODB_DATA_FSYNCS=10049,INNODB_LOG_WRITES=10005
+my1 b COM_UPDATE=266910,INNODB_DATA_FSYNCS=33870,INNODB_LOG_WRITES=33798
+my2 a COM_UPDATE=344736,INNODB_DATA_FSYNCS=40,INNODB_LOG_WRITES=127205
+my2 b COM_UPDATE=1162571,INNODB_DATA_FSYNCS=112,INNODB_LOG_WRITES=403647
+my0 a COM_UPDATE=434921,INNODB_DATA_FSYNCS=39,INNODB_LOG_WRITES=34
+my0 b COM_UPDATE=1465724,INNODB_DATA_FSYNCS=68,INNODB_LOG_WRITES=71
+fsync log of the Firebird server (time, call, duration in us):
+--- MaxUnflushedWriteTime=1
+1796936067.559 fsync 4137
+1796936069.001 fsync 754791
+1796936071.001 fsync 217534
+1796936073.001 fsync 330913
+1796936075.001 fsync 293965
+1796936077.001 fsync 319626
+1796936079.003 fsync 284883
+1796936081.001 fsync 236322
+1796936083.001 fsync 289239
+1796936085.001 fsync 306885
+1796936087.001 fsync 217152
+1796936087.642 fsync 135154
+--- MaxUnflushedWriteTime=0
+1796936304.562 fsync 774
+1796936305.001 fsync 163476
+1796936306.000 fsync 590956
+1796936307.001 fsync 564929
+1796936308.000 fsync 400375
+1796936309.000 fsync 270301
+1796936310.000 fsync 446506
+1796936311.000 fsync 458395
+1796936312.000 fsync 510221
+1796936313.000 fsync 493508
+1796936314.000 fsync 501869
+1796936315.012 fsync 516095
+1796936316.001 fsync 481618
+1796936317.000 fsync 506099
+1796936318.000 fsync 512475
+1796936319.000 fsync 533764
+1796936320.000 fsync 551041
+1796936321.000 fsync 521009
+1796936322.000 fsync 492198
+1796936323.000 fsync 504602
+1796936324.000 fsync 480140
+1796936324.674 fsync 370889
+
+=== Cases with 3 passes or more: TPS of each pass, used value
+fb1  oltp_update_index         1  393 / 435 / 422  -> 422
+fb1  oltp_update_index        16  826 / 724 / 662  -> 724
+fb2  oltp_delete               1  14,782 / 12,223 / 11,663  -> 12,223
+fb2  oltp_insert               4  4,507 / 24,776 / 24,720  -> 24,720
+fb2  oltp_update_index         1  10,848 / 9,597 / 10,642  -> 10,642
+fb2z oltp_update_non_index     1  12,098 / 10,584 / 10,468  -> 10,584
+my1  oltp_read_only            4  2,820 / 3,145 / 3,002  -> 3,002
+my1  oltp_read_write           1  499 / 185 / 513  -> 499
+my1  oltp_read_write           4  1,711 / 1,920 / 1,722  -> 1,722
+my1  oltp_update_index         1  1,724 / 1,956 / 1,815  -> 1,815
+my1  oltp_update_index         4  3,853 / 4,528 / 3,998  -> 3,998
+my1  oltp_update_index        16  12,350 / 15,380 / 14,797  -> 14,797
+my1  oltp_update_non_index    64  50,856 / 58,019 / 50,618  -> 50,856
+my2  oltp_update_index        16  52,417 / 46,874 / 44,853  -> 46,874
+pg1  oltp_insert               1  2,431 / 2,198 / 2,452  -> 2,431
+pg1  oltp_insert               4  5,673 / 5,015 / 5,653  -> 5,653
+pg1  oltp_insert              16  21,232 / 19,152 / 21,252  -> 21,232
+pg1  oltp_read_write           1  702 / 265 / 665 / 697 / 665  -> 665
+pg1  oltp_read_write           4  2,238 / 639 / 399 / 287 / 2,238 / 2,228 / 2,129  -> 2,129
+pg1  oltp_update_index         4  5,293 / 4,354 / 5,219  -> 5,219
+pg1  oltp_update_index        64  19,204 / 16,984 / 26,177 / 20,355 / 18,789  -> 19,204
+pg2  oltp_update_index         1  17,761 / 11,502 / 17,951  -> 17,761
+pg2  oltp_update_index        64  23,711 / 61,013 / 64,910  -> 61,013
+pg2  oltp_update_non_index    16  82,166 / 74,009 / 86,362  -> 82,166
+pg1 oltp_read_write at 4 threads is unstable, do not use it for conclusions.
+
+=== Per-run lines (lat = synchronous 16 KB write before the run, us; gc = samples every 5 s: Firebird NEXT - OLDEST_SNAPSHOT,
+    MariaDB history list length, PostgreSQL max age(backend_xmin); after = old versions / history length / dead tuples;
+    pw = Firebird page writes per statement)
+OK p1 fb1 oltp_point_select 1 tps 21327.96 p95 0.06 ign 0 fatal 0 rc 0 lat 396 gc - after - pw 0.00 21:01:34
+OK p1 fb1 oltp_point_select 4 tps 65768.62 p95 0.07 ign 0 fatal 0 rc 0 lat 355 gc - after - pw 0.00 21:02:15
+OK p1 fb1 oltp_point_select 16 tps 98765.38 p95 0.25 ign 0 fatal 0 rc 0 lat 349 gc - after - pw 0.00 21:02:55
+OK p1 fb1 oltp_read_only 1 tps 554.76 p95 2.11 ign 0 fatal 0 rc 0 lat 340 gc - after - pw 0.07 21:03:35
+OK p1 fb1 oltp_read_only 4 tps 1799.45 p95 2.86 ign 0 fatal 0 rc 0 lat 343 gc - after - pw 0.07 21:04:16
+OK p1 fb1 oltp_read_only 16 tps 2479.53 p95 7.98 ign 0 fatal 0 rc 0 lat 338 gc - after - pw 0.07 21:04:56
+OK p1 fb1 oltp_read_write 1 tps 163.30 p95 8.43 ign 0 fatal 0 rc 0 lat 354 gc 2,2,2,2,2,2 after versions=743,max_versions=1 pw 1.18 21:05:41
+OK p1 fb1 oltp_read_write 4 tps 278.10 p95 31.94 ign 0 fatal 0 rc 0 lat 342 gc 14,8,8,8,9,6 after versions=38,max_versions=1 pw 1.00 21:06:26
+OK p1 fb1 oltp_read_write 16 tps 396.23 p95 45.79 ign 0 fatal 0 rc 0 lat 346 gc 32,64,34,39,40,29 after versions=852,max_versions=1 pw 0.87 21:07:12
+OK p1 fb1 oltp_update_non_index 1 tps 648.72 p95 2.76 ign 0 fatal 0 rc 0 lat 348 gc 31,28,44,40,93,10 after versions=0,max_versions=0 pw 5.13 21:07:59
+OK p1 fb1 oltp_update_non_index 4 tps 1060.74 p95 9.73 ign 0 fatal 0 rc 0 lat 343 gc 209,352,278,399,267,167 after versions=0,max_versions=0 pw 4.99 21:08:44
+OK p1 fb1 oltp_update_non_index 16 tps 905.52 p95 45.79 ign 0 fatal 0 rc 0 lat 349 gc 1627,1481,1600,1555,1529,1313 after versions=0,max_versions=0 pw 4.88 21:09:31
+OK p1 fb1 oltp_update_non_index 64 tps 953.51 p95 102.97 ign 0 fatal 0 rc 0 lat 499 gc 4440,3368,2076,2373,2155,2350 after versions=544,max_versions=1 pw 4.72 21:10:22
+OK p1 fb1 oltp_update_index 1 tps 393.49 p95 4.57 ign 0 fatal 0 rc 0 lat 463 gc 12,41,47,14,51,31 after versions=6,max_versions=1 pw 7.24 21:11:10
+OK p1 fb1 oltp_update_index 4 tps 739.86 p95 9.39 ign 0 fatal 0 rc 0 lat 364 gc 373,269,374,364,314,417 after versions=0,max_versions=0 pw 6.94 21:13:27
+OK p1 fb1 oltp_update_index 16 tps 825.52 p95 43.39 ign 0 fatal 0 rc 0 lat 340 gc 1413,1811,1206,1487,1688,1631 after versions=428,max_versions=1 pw 6.67 21:14:13
+OK p1 fb1 oltp_update_index 64 tps 825.38 p95 112.67 ign 0 fatal 0 rc 0 lat 331 gc 1715,1960,6771,5316,2308,6785 after versions=1607,max_versions=1 pw 5.96 21:15:03
+OK p1 fb1 oltp_delete 1 tps 675.41 p95 2.11 ign 0 fatal 0 rc 0 lat 453 gc 47,30,35,4,76,20 after versions=6856,max_versions=1 pw 3.98 21:15:54
+OK p1 fb1 oltp_delete 4 tps 1489.13 p95 4.41 ign 0 fatal 0 rc 0 lat 350 gc 396,298,334,328,296,210 after versions=14255,max_versions=1 pw 3.72 21:16:39
+OK p1 fb1 oltp_delete 16 tps 1476.76 p95 16.41 ign 0 fatal 0 rc 0 lat 345 gc 1515,776,1600,1033,827,793 after versions=14396,max_versions=1 pw 3.65 21:17:25
+OK p1 fb1 oltp_insert 1 tps 381.05 p95 3.75 ign 0 fatal 0 rc 0 lat 348 gc 53,80,90,81,56,18 after versions=0,max_versions=0 pw 6.42 21:18:10
+OK p1 fb1 oltp_insert 4 tps 879.56 p95 6.55 ign 0 fatal 0 rc 0 lat 433 gc 239,340,382,342,389,183 after versions=0,max_versions=0 pw 5.79 21:18:56
+OK p1 fb1 oltp_insert 16 tps 914.51 p95 31.94 ign 0 fatal 0 rc 0 lat 421 gc 362,324,275,1620,1647,1624 after versions=0,max_versions=0 pw 5.46 21:19:42
+OK p1 fb1 oltp_insert 64 tps 1042.87 p95 75.82 ign 0 fatal 0 rc 0 lat 418 gc 2660,1693,1159,6520,6220,5637 after versions=0,max_versions=0 pw 5.40 21:20:30
+OK p1 fb2 oltp_point_select 1 tps 20743.53 p95 0.06 ign 0 fatal 0 rc 0 lat 330 gc - after - pw 0.00 21:21:15
+OK p1 fb2 oltp_point_select 4 tps 69422.63 p95 0.07 ign 0 fatal 0 rc 0 lat 339 gc - after - pw 0.00 21:21:55
+OK p1 fb2 oltp_point_select 16 tps 99402.85 p95 0.24 ign 0 fatal 0 rc 0 lat 349 gc - after - pw 0.00 21:22:36
+OK p1 fb2 oltp_read_only 1 tps 744.38 p95 1.52 ign 0 fatal 0 rc 0 lat 373 gc - after - pw 0.07 21:23:16
+OK p1 fb2 oltp_read_only 4 tps 2272.67 p95 1.96 ign 0 fatal 0 rc 0 lat 341 gc - after - pw 0.07 21:23:56
+OK p1 fb2 oltp_read_only 16 tps 3055.85 p95 6.55 ign 0 fatal 0 rc 0 lat 346 gc - after - pw 0.07 21:24:37
+OK p1 fb2 oltp_read_write 1 tps 578.85 p95 1.93 ign 0 fatal 0 rc 0 lat 385 gc 2,2,2,2,2,2 after versions=1257,max_versions=1 pw 1.14 21:25:21
+OK p1 fb2 oltp_read_write 4 tps 1737.63 p95 2.76 ign 0 fatal 0 rc 0 lat 332 gc 8,9,9,9,9,11 after versions=775,max_versions=1 pw 1.09 21:26:07
+OK p1 fb2 oltp_read_write 16 tps 2298.10 p95 9.22 ign 3 fatal 0 rc 0 lat 354 gc 200,35,33,38,35,37 after versions=339,max_versions=1 pw 1.00 21:26:52
+OK p1 fb2 oltp_update_non_index 1 tps 12242.50 p95 0.10 ign 0 fatal 0 rc 0 lat 352 gc 36,38,90,91,34,14 after versions=0,max_versions=0 pw 5.13 21:27:37
+OK p1 fb2 oltp_update_non_index 4 tps 35031.24 p95 0.19 ign 0 fatal 0 rc 0 lat 355 gc 6886,296,391,305,304,294 after versions=0,max_versions=0 pw 5.00 21:28:22
+OK p1 fb2 oltp_update_non_index 16 tps 21246.04 p95 2.14 ign 0 fatal 0 rc 0 lat 345 gc 1356,1562,1736,1707,1844,1820 after versions=0,max_versions=0 pw 4.72 21:29:08
+OK p1 fb2 oltp_update_non_index 64 tps 20815.51 p95 7.70 ign 0 fatal 0 rc 0 lat 354 gc 7818,6744,8481,7251,7009,9357 after versions=0,max_versions=0 pw 3.90 21:29:53
+OK p1 fb2 oltp_update_index 1 tps 10848.18 p95 0.11 ign 0 fatal 0 rc 0 lat 348 gc 14,30,10,70,80,80 after versions=0,max_versions=0 pw 7.09 21:30:38
+OK p1 fb2 oltp_update_index 4 tps 27959.80 p95 0.23 ign 0 fatal 0 rc 0 lat 346 gc 410,269,284,391,391,381 after versions=0,max_versions=0 pw 6.80 21:31:23
+OK p1 fb2 oltp_update_index 16 tps 19132.32 p95 2.22 ign 0 fatal 0 rc 0 lat 342 gc 1607,2048,1503,2069,1585,1597 after versions=0,max_versions=0 pw 5.85 21:32:09
+OK p1 fb2 oltp_update_index 64 tps 17887.62 p95 8.43 ign 0 fatal 0 rc 0 lat 358 gc 6964,7536,9177,7066,8671,7108 after versions=0,max_versions=0 pw 4.88 21:32:54
+OK p1 fb2 oltp_delete 1 tps 14782.02 p95 0.08 ign 0 fatal 0 rc 0 lat 352 gc 53,72,67,38,75,33 after versions=124568,max_versions=1 pw 3.12 21:33:40
+OK p1 fb2 oltp_delete 4 tps 44966.68 p95 0.13 ign 0 fatal 0 rc 0 lat 352 gc 292,258,279,291,203,1176 after versions=287809,max_versions=1 pw 2.96 21:34:25
+OK p1 fb2 oltp_delete 16 tps 39222.56 p95 0.75 ign 0 fatal 0 rc 0 lat 356 gc 13785,1367,1382,1222,1292,1120 after versions=267950,max_versions=1 pw 2.98 21:35:11
+OK p1 fb2 oltp_insert 1 tps 8296.65 p95 0.14 ign 0 fatal 0 rc 0 lat 347 gc 64,90,64,85,63,94 after versions=0,max_versions=0 pw 6.07 21:35:57
+OK p1 fb2 oltp_insert 4 tps 4506.70 p95 0.18 ign 0 fatal 0 rc 0 lat 343 gc 8016,8849,14060,22630,30312,47096,37860 after versions=0,max_versions=0 pw 5.54 21:36:48
+OK p1 fb2 oltp_insert 16 tps 24372.53 p95 1.04 ign 0 fatal 0 rc 0 lat 355 gc 1669,1701,1678,1785,1668,1594 after versions=0,max_versions=0 pw 4.85 21:38:28
+OK p1 fb2 oltp_insert 64 tps 20299.85 p95 4.91 ign 0 fatal 0 rc 0 lat 350 gc 6213,6830,7270,6639,6562,6304 after versions=0,max_versions=0 pw 4.57 21:39:14
+OK p1 fb3 oltp_point_select 1 tps 21074.16 p95 0.06 ign 0 fatal 0 rc 0 lat 346 gc - after - pw 0.00 21:40:00
+OK p1 fb3 oltp_point_select 4 tps 70411.56 p95 0.07 ign 0 fatal 0 rc 0 lat 375 gc - after - pw 0.00 21:40:40
+OK p1 fb3 oltp_point_select 16 tps 95449.81 p95 0.26 ign 0 fatal 0 rc 0 lat 379 gc - after - pw 0.00 21:41:20
+OK p1 fb3 oltp_read_only 1 tps 736.54 p95 1.52 ign 0 fatal 0 rc 0 lat 346 gc - after - pw 0.07 21:42:01
+OK p1 fb3 oltp_read_only 4 tps 2284.15 p95 1.93 ign 0 fatal 0 rc 0 lat 369 gc - after - pw 0.07 21:42:41
+OK p1 fb3 oltp_read_only 16 tps 2968.13 p95 6.91 ign 0 fatal 0 rc 0 lat 352 gc - after - pw 0.07 21:43:21
+OK p1 fb3 oltp_read_write 1 tps 601.61 p95 1.89 ign 0 fatal 0 rc 0 lat 351 gc 2,3,2,2,2,2 after versions=1179,max_versions=1 pw 1.15 21:44:06
+OK p1 fb3 oltp_read_write 4 tps 1797.44 p95 2.52 ign 0 fatal 0 rc 0 lat 338 gc 8,8,8,9,8,8 after versions=850,max_versions=1 pw 1.10 21:44:51
+OK p1 fb3 oltp_read_write 16 tps 2279.46 p95 9.56 ign 1 fatal 0 rc 0 lat 346 gc 40,47,43,39,38,42 after versions=355,max_versions=1 pw 1.01 21:45:36
+OK p1 fb3 oltp_update_non_index 1 tps 13550.03 p95 0.10 ign 0 fatal 0 rc 0 lat 340 gc 28,33,26,11,70,48 after versions=0,max_versions=0 pw 5.13 21:46:21
+OK p1 fb3 oltp_update_non_index 4 tps 34976.20 p95 0.20 ign 0 fatal 0 rc 0 lat 345 gc 437,314,342,399,331,361 after versions=0,max_versions=0 pw 5.01 21:47:06
+OK p1 fb3 oltp_update_non_index 16 tps 20904.92 p95 2.22 ign 0 fatal 0 rc 0 lat 349 gc 1712,1821,1816,1421,1723,1618 after versions=28,max_versions=1 pw 4.73 21:47:51
+OK p1 fb3 oltp_update_non_index 64 tps 22071.79 p95 7.43 ign 0 fatal 0 rc 0 lat 352 gc 7627,7662,7532,7156,7657,6922 after versions=0,max_versions=0 pw 3.89 21:48:36
+OK p1 fb3 oltp_update_index 1 tps 11917.96 p95 0.12 ign 0 fatal 0 rc 0 lat 353 gc 84,33,16,63,59,71 after versions=0,max_versions=0 pw 7.08 21:49:21
+OK p1 fb3 oltp_update_index 4 tps 28724.21 p95 0.23 ign 0 fatal 0 rc 0 lat 345 gc 396,360,241,327,327,195 after versions=1,max_versions=1 pw 6.89 21:50:06
+OK p1 fb3 oltp_update_index 16 tps 19006.24 p95 2.26 ign 0 fatal 0 rc 0 lat 353 gc 1806,1632,1808,1533,1653,1663 after versions=0,max_versions=0 pw 5.86 21:50:51
+OK p1 fb3 oltp_update_index 64 tps 17682.19 p95 8.58 ign 0 fatal 0 rc 0 lat 339 gc 7314,6982,7631,6659,6968,6885 after versions=0,max_versions=0 pw 4.92 21:51:36
+OK p1 fb3 oltp_delete 1 tps 16007.00 p95 0.08 ign 0 fatal 0 rc 0 lat 339 gc 81,90,38,45,87,20 after versions=135952,max_versions=1 pw 3.11 21:52:21
+OK p1 fb3 oltp_delete 4 tps 45976.33 p95 0.13 ign 0 fatal 0 rc 0 lat 360 gc 275,318,312,339,264,235 after versions=290947,max_versions=1 pw 2.96 21:53:06
+OK p1 fb3 oltp_delete 16 tps 41146.99 p95 0.73 ign 0 fatal 0 rc 0 lat 348 gc 1563,956,1347,1087,908,1060 after versions=272267,max_versions=1 pw 2.98 21:53:52
+OK p1 fb3 oltp_insert 1 tps 8425.60 p95 0.14 ign 0 fatal 0 rc 0 lat 353 gc 74,48,62,15,14,46 after versions=0,max_versions=0 pw 6.07 21:54:37
+OK p1 fb3 oltp_insert 4 tps 24594.39 p95 0.20 ign 0 fatal 0 rc 0 lat 351 gc 364,351,192,323,242,344 after versions=0,max_versions=0 pw 5.44 21:55:22
+OK p1 fb3 oltp_insert 16 tps 23809.22 p95 1.06 ign 0 fatal 0 rc 0 lat 343 gc 1492,1575,1709,1613,1611,1659 after versions=0,max_versions=0 pw 4.85 21:56:07
+OK p1 fb3 oltp_insert 64 tps 21152.26 p95 4.49 ign 0 fatal 0 rc 0 lat 352 gc 6887,7120,6436,6944,6443,7007 after versions=0,max_versions=0 pw 4.59 21:56:53
+OK p1 my1 oltp_point_select 1 tps 23322.93 p95 0.05 ign 0 fatal 0 rc 0 lat 428 gc - after - pw - 21:57:40
+OK p1 my1 oltp_point_select 4 tps 70336.28 p95 0.06 ign 0 fatal 0 rc 0 lat 349 gc - after - pw - 21:58:20
+OK p1 my1 oltp_point_select 16 tps 118959.76 p95 0.20 ign 0 fatal 0 rc 0 lat 349 gc - after - pw - 21:59:22
+OK p1 my1 oltp_read_only 1 tps 988.75 p95 1.14 ign 0 fatal 0 rc 0 lat 347 gc - after - pw - 22:00:03
+OK p1 my1 oltp_read_only 4 tps 2820.04 p95 1.67 ign 0 fatal 0 rc 0 lat 358 gc - after - pw - 22:00:43
+OK p1 my1 oltp_read_only 16 tps 4175.29 p95 5.77 ign 0 fatal 0 rc 0 lat 357 gc - after - pw - 22:01:23
+OK p1 my1 oltp_read_write 1 tps 499.08 p95 2.66 ign 0 fatal 0 rc 0 lat 353 gc 116,147,164,173,199,196 after history_len=147 pw - 22:02:08
+OK p1 my1 oltp_read_write 4 tps 1711.12 p95 3.13 ign 0 fatal 0 rc 0 lat 364 gc 989,1045,1066,1128,1173,1173 after history_len=949 pw - 22:02:54
+OK p1 my1 oltp_read_write 16 tps 3298.79 p95 6.43 ign 2 fatal 0 rc 0 lat 348 gc 1820,1856,2095,2103,2245,2336 after history_len=1488 pw - 22:03:39
+OK p1 my1 oltp_update_non_index 1 tps 2167.90 p95 0.70 ign 0 fatal 0 rc 0 lat 344 gc 1055,1100,1058,1162,1233,1368 after history_len=1007 pw - 22:04:24
+OK p1 my1 oltp_update_non_index 4 tps 4940.27 p95 1.30 ign 0 fatal 0 rc 0 lat 364 gc 2296,2398,2488,2559,2668,2663 after history_len=2128 pw - 22:05:09
+OK p1 my1 oltp_update_non_index 16 tps 17986.53 p95 1.32 ign 0 fatal 0 rc 0 lat 404 gc 13684,14191,14555,14840,13621,14238 after history_len=11364 pw - 22:05:57
+OK p1 my1 oltp_update_non_index 64 tps 50856.03 p95 1.67 ign 0 fatal 0 rc 0 lat 346 gc 10327,10642,13068,15393,15005,10207 after history_len=35717 pw - 22:06:43
+OK p1 my1 oltp_update_index 1 tps 1724.30 p95 0.78 ign 0 fatal 0 rc 0 lat 337 gc 731,762,782,879,952,944 after history_len=773 pw - 22:07:29
+OK p1 my1 oltp_update_index 4 tps 3852.52 p95 1.42 ign 0 fatal 0 rc 0 lat 425 gc 196,289,174,194,349,196 after history_len=0 pw - 22:08:15
+OK p1 my1 oltp_update_index 16 tps 12350.11 p95 2.35 ign 0 fatal 0 rc 0 lat 348 gc 1772,1069,7171,425,1443,1188 after history_len=4029 pw - 22:09:12
+OK p1 my1 oltp_update_index 64 tps 19336.04 p95 9.22 ign 0 fatal 0 rc 0 lat 497 gc 6189,7386,3635,8798,3615,6636 after history_len=0 pw - 22:10:12
+OK p1 my1 oltp_delete 1 tps 1925.47 p95 0.70 ign 0 fatal 0 rc 0 lat 401 gc 606,711,571,733,763,730 after history_len=435 pw - 22:10:59
+OK p1 my1 oltp_delete 4 tps 4358.24 p95 1.30 ign 0 fatal 0 rc 0 lat 478 gc 2778,2881,3372,3510,3586,4288 after history_len=1362 pw - 22:11:48
+OK p1 my1 oltp_delete 16 tps 19771.85 p95 1.32 ign 0 fatal 0 rc 0 lat 364 gc 10801,11933,11754,13384,14275,15613 after history_len=9602 pw - 22:15:04
+OK p1 my1 oltp_insert 1 tps 2181.45 p95 0.69 ign 0 fatal 0 rc 0 lat 350 gc 519,567,607,641,820,866 after history_len=474 pw - 22:15:48
+OK p1 my1 oltp_insert 4 tps 4842.41 p95 1.27 ign 0 fatal 0 rc 0 lat 352 gc 3704,3711,3869,4063,4092,4361 after history_len=3540 pw - 22:16:33
+OK p1 my1 oltp_insert 16 tps 16409.49 p95 1.42 ign 0 fatal 0 rc 0 lat 359 gc 2519,2920,3089,2609,4169,4346 after history_len=1658 pw - 22:17:17
+OK p1 my1 oltp_insert 64 tps 56440.55 p95 1.61 ign 0 fatal 0 rc 0 lat 355 gc 43274,27364,30467,31501,32517,32327 after history_len=17550 pw - 22:18:02
+OK p1 my2 oltp_point_select 1 tps 23295.07 p95 0.05 ign 0 fatal 0 rc 0 lat 345 gc - after - pw - 22:18:49
+OK p1 my2 oltp_point_select 4 tps 75544.81 p95 0.06 ign 0 fatal 0 rc 0 lat 355 gc - after - pw - 22:19:29
+OK p1 my2 oltp_point_select 16 tps 116972.95 p95 0.20 ign 0 fatal 0 rc 0 lat 340 gc - after - pw - 22:20:09
+OK p1 my2 oltp_read_only 1 tps 1013.37 p95 1.06 ign 0 fatal 0 rc 0 lat 380 gc - after - pw - 22:20:49
+OK p1 my2 oltp_read_only 4 tps 3070.91 p95 1.47 ign 0 fatal 0 rc 0 lat 352 gc - after - pw - 22:21:30
+OK p1 my2 oltp_read_only 16 tps 4287.31 p95 5.09 ign 0 fatal 0 rc 0 lat 358 gc - after - pw - 22:22:10
+OK p1 my2 oltp_read_write 1 tps 747.66 p95 1.67 ign 0 fatal 0 rc 0 lat 356 gc 439,545,594,604,646,646 after history_len=525 pw - 22:22:54
+OK p1 my2 oltp_read_write 4 tps 2489.96 p95 1.93 ign 0 fatal 0 rc 0 lat 344 gc 529,572,573,651,723,795 after history_len=396 pw - 22:23:39
+OK p1 my2 oltp_read_write 16 tps 3322.82 p95 6.67 ign 2 fatal 0 rc 0 lat 340 gc 364,833,54,106,99,535 after history_len=0 pw - 22:24:23
+OK p1 my2 oltp_update_non_index 1 tps 15694.32 p95 0.09 ign 0 fatal 0 rc 0 lat 346 gc 6526,6339,6455,6517,6524,6575 after history_len=4238 pw - 22:25:07
+OK p1 my2 oltp_update_non_index 4 tps 48262.76 p95 0.11 ign 0 fatal 0 rc 0 lat 343 gc 18572,19124,20218,20979,20900,21592 after history_len=10561 pw - 22:25:52
+OK p1 my2 oltp_update_non_index 16 tps 65283.89 p95 0.40 ign 0 fatal 0 rc 0 lat 353 gc 15584,17495,12833,11081,4313,5375 after history_len=0 pw - 22:26:36
+OK p1 my2 oltp_update_non_index 64 tps 61416.63 p95 1.96 ign 0 fatal 0 rc 0 lat 365 gc 38603,21265,339,38058,23256,6510 after history_len=0 pw - 22:27:20
+OK p1 my2 oltp_update_index 1 tps 9307.63 p95 0.21 ign 0 fatal 0 rc 0 lat 358 gc 8763,7081,2702,7674,6131,5539 after history_len=3004 pw - 22:28:04
+OK p1 my2 oltp_update_index 4 tps 32199.53 p95 0.26 ign 0 fatal 0 rc 0 lat 354 gc 24477,3213,4799,6324,6431,1279 after history_len=0 pw - 22:28:49
+OK p1 my2 oltp_update_index 16 tps 52417.01 p95 0.69 ign 0 fatal 0 rc 0 lat 346 gc 10033,9099,40217,87783,143192,183668 after history_len=113633 pw - 22:29:33
+OK p1 my2 oltp_update_index 64 tps 52500.92 p95 2.35 ign 0 fatal 0 rc 0 lat 402 gc 166332,212329,242593,243197,300897,356971 after history_len=257922 pw - 22:30:28
+OK p1 my2 oltp_delete 1 tps 17744.25 p95 0.08 ign 0 fatal 0 rc 0 lat 340 gc 15492,15055,14082,13889,12204,13396 after history_len=10087 pw - 22:31:14
+OK p1 my2 oltp_delete 4 tps 56818.15 p95 0.10 ign 0 fatal 0 rc 0 lat 367 gc 12632,12660,7633,8376,936,4523 after history_len=0 pw - 22:32:00
+OK p1 my2 oltp_delete 16 tps 76027.82 p95 0.40 ign 0 fatal 0 rc 0 lat 456 gc 22850,15927,57466,25246,35571,2140 after history_len=0 pw - 22:32:47
+OK p1 my2 oltp_insert 1 tps 16745.63 p95 0.08 ign 0 fatal 0 rc 0 lat 468 gc 370,19,11595,155,493,752 after history_len=0 pw - 22:33:33
+OK p1 my2 oltp_insert 4 tps 47941.20 p95 0.11 ign 0 fatal 0 rc 0 lat 486 gc 35793,37076,37564,34090,35995,35186 after history_len=25671 pw - 22:34:19
+OK p1 my2 oltp_insert 16 tps 65781.57 p95 0.41 ign 0 fatal 0 rc 0 lat 364 gc 11672,9092,13199,11850,11967,3301 after history_len=0 pw - 22:35:05
+OK p1 my2 oltp_insert 64 tps 59082.26 p95 2.11 ign 0 fatal 0 rc 0 lat 372 gc 59611,37985,26718,41027,33514,34011 after history_len=7085 pw - 22:35:50
+OK p1 my0 oltp_point_select 1 tps 22819.35 p95 0.05 ign 0 fatal 0 rc 0 lat 349 gc - after - pw - 22:36:36
+OK p1 my0 oltp_point_select 4 tps 73707.71 p95 0.06 ign 0 fatal 0 rc 0 lat 354 gc - after - pw - 22:37:16
+OK p1 my0 oltp_point_select 16 tps 118985.50 p95 0.20 ign 0 fatal 0 rc 0 lat 360 gc - after - pw - 22:37:57
+OK p1 my0 oltp_read_only 1 tps 1001.75 p95 1.08 ign 0 fatal 0 rc 0 lat 386 gc - after - pw - 22:38:37
+OK p1 my0 oltp_read_only 4 tps 3040.74 p95 1.47 ign 0 fatal 0 rc 0 lat 367 gc - after - pw - 22:39:17
+OK p1 my0 oltp_read_only 16 tps 4371.50 p95 4.41 ign 0 fatal 0 rc 0 lat 341 gc - after - pw - 22:39:58
+OK p1 my0 oltp_read_write 1 tps 784.21 p95 1.55 ign 0 fatal 0 rc 0 lat 363 gc 546,661,700,730,753,776 after history_len=669 pw - 22:40:43
+OK p1 my0 oltp_read_write 4 tps 2527.65 p95 1.86 ign 0 fatal 0 rc 0 lat 347 gc 2038,1718,2015,2165,2166,2307 after history_len=1866 pw - 22:41:27
+OK p1 my0 oltp_read_write 16 tps 3317.83 p95 6.79 ign 2 fatal 0 rc 0 lat 359 gc 1868,2018,852,1859,330,808 after history_len=0 pw - 22:42:11
+OK p1 my0 oltp_update_non_index 1 tps 18589.14 p95 0.06 ign 0 fatal 0 rc 0 lat 366 gc 8784,8775,8963,9291,9566,10053 after history_len=6989 pw - 22:42:56
+OK p1 my0 oltp_update_non_index 4 tps 58135.84 p95 0.08 ign 0 fatal 0 rc 0 lat 380 gc 28598,29657,30472,31592,32349,15782 after history_len=19188 pw - 22:43:40
+OK p1 my0 oltp_update_non_index 16 tps 81227.51 p95 0.29 ign 0 fatal 0 rc 0 lat 357 gc 416385,659459,630567,661790,785966,1040665 after history_len=730271 pw - 22:44:24
+OK p1 my0 oltp_update_non_index 64 tps 76517.12 p95 1.16 ign 0 fatal 0 rc 0 lat 434 gc 788461,1183142,1577267,1927810,2172662,2456933 after history_len=2636071 pw - 22:45:09
+OK p1 my0 oltp_update_index 1 tps 12887.38 p95 0.12 ign 0 fatal 0 rc 0 lat 393 gc 6184,6561,1948,5126,6514,6250 after history_len=3793 pw - 22:45:54
+OK p1 my0 oltp_update_index 4 tps 33592.93 p95 0.24 ign 0 fatal 0 rc 0 lat 481 gc 864,6269,4045,8822,3369,11801 after history_len=11266 pw - 22:46:38
+OK p1 my0 oltp_update_index 16 tps 76554.68 p95 0.30 ign 0 fatal 0 rc 0 lat 440 gc 459695,717656,930502,1167234,1426619,1700060 after history_len=1795350 pw - 22:47:22
+OK p1 my0 oltp_update_index 64 tps 74131.25 p95 1.12 ign 0 fatal 0 rc 0 lat 426 gc 674538,1044944,1408065,1769528,2130446,2412801 after history_len=2565206 pw - 22:48:09
+OK p1 my0 oltp_delete 1 tps 20520.40 p95 0.06 ign 0 fatal 0 rc 0 lat 486 gc 12322,12748,12599,12049,11820,11640 after history_len=8389 pw - 22:48:55
+OK p1 my0 oltp_delete 4 tps 67481.96 p95 0.07 ign 0 fatal 0 rc 0 lat 363 gc 21619,20246,19490,16946,15291,13097 after history_len=3635 pw - 22:49:39
+OK p1 my0 oltp_delete 16 tps 98524.23 p95 0.27 ign 0 fatal 0 rc 0 lat 367 gc 481135,665925,709476,763674,820313,847237 after history_len=684957 pw - 22:50:24
+OK p1 my0 oltp_insert 1 tps 19742.07 p95 0.06 ign 0 fatal 0 rc 0 lat 351 gc 19459,19125,19008,19332,18785,19175 after history_len=16130 pw - 22:51:08
+OK p1 my0 oltp_insert 4 tps 60240.76 p95 0.07 ign 0 fatal 0 rc 0 lat 355 gc 8305,7333,8683,8820,10166,9269 after history_len=0 pw - 22:51:53
+OK p1 my0 oltp_insert 16 tps 84717.43 p95 0.30 ign 0 fatal 0 rc 0 lat 365 gc 35424,25964,22433,70606,46117,32791 after history_len=0 pw - 22:52:37
+OK p1 my0 oltp_insert 64 tps 67493.56 p95 2.97 ign 0 fatal 0 rc 0 lat 344 gc 329660,453404,505680,666385,711859,566062 after history_len=0 pw - 22:53:21
+OK p1 pg1 oltp_point_select 1 tps 30276.49 p95 0.04 ign 0 fatal 0 rc 0 lat 346 gc - after - pw - 22:54:08
+OK p1 pg1 oltp_point_select 4 tps 102467.14 p95 0.04 ign 0 fatal 0 rc 0 lat 361 gc - after - pw - 22:54:49
+OK p1 pg1 oltp_point_select 16 tps 160091.77 p95 0.15 ign 0 fatal 0 rc 0 lat 346 gc - after - pw - 22:55:29
+OK p1 pg1 oltp_read_only 1 tps 1224.67 p95 0.92 ign 0 fatal 0 rc 0 lat 373 gc - after - pw - 22:56:10
+OK p1 pg1 oltp_read_only 4 tps 3962.52 p95 1.12 ign 0 fatal 0 rc 0 lat 360 gc - after - pw - 22:56:50
+OK p1 pg1 oltp_read_only 16 tps 5653.84 p95 3.75 ign 0 fatal 0 rc 0 lat 353 gc - after - pw - 22:57:30
+OK p1 pg1 oltp_read_write 1 tps 701.59 p95 1.76 ign 0 fatal 0 rc 0 lat 345 gc 0,0,0,0,0,0 after dead_tup=19614 pw - 22:58:15
+OK p1 pg1 oltp_read_write 4 tps 2238.31 p95 2.30 ign 0 fatal 0 rc 0 lat 341 gc 0,1,2,4,1,2 after dead_tup=54056 pw - 22:58:59
+OK p1 pg1 oltp_read_write 16 tps 3855.44 p95 5.67 ign 0 fatal 0 rc 0 lat 348 gc 15,8,7,8,15,7 after dead_tup=86910 pw - 22:59:44
+OK p1 pg1 oltp_update_non_index 1 tps 2356.47 p95 0.67 ign 0 fatal 0 rc 0 lat 355 gc 0,0,0,0,0,0 after dead_tup=21563 pw - 23:00:28
+OK p1 pg1 oltp_update_non_index 4 tps 5314.01 p95 1.25 ign 0 fatal 0 rc 0 lat 345 gc 0,0,0,4,0,0 after dead_tup=39478 pw - 23:01:12
+OK p1 pg1 oltp_update_non_index 16 tps 15885.63 p95 1.47 ign 0 fatal 0 rc 0 lat 361 gc 0,0,15,0,0,0 after dead_tup=55875 pw - 23:01:57
+OK p1 pg1 oltp_update_non_index 64 tps 21584.00 p95 3.75 ign 0 fatal 0 rc 0 lat 494 gc 87,0,0,0,83,0 after dead_tup=60098 pw - 23:02:52
+OK p1 pg1 oltp_update_index 1 tps 2049.06 p95 0.67 ign 0 fatal 0 rc 0 lat 477 gc 1,0,0,0,0,0 after dead_tup=20144 pw - 23:03:38
+OK p1 pg1 oltp_update_index 4 tps 5293.23 p95 1.23 ign 0 fatal 0 rc 0 lat 352 gc 0,0,4,0,0,0 after dead_tup=53042 pw - 23:04:22
+OK p1 pg1 oltp_update_index 16 tps 12670.02 p95 1.93 ign 0 fatal 0 rc 0 lat 355 gc 0,0,0,0,16,18 after dead_tup=136031 pw - 23:05:07
+OK p1 pg1 oltp_update_index 64 tps 19203.54 p95 17.32 ign 0 fatal 0 rc 0 lat 434 gc 0,0,117,62,0,86 after dead_tup=191825 pw - 23:05:52
+OK p1 pg1 oltp_delete 1 tps 2287.47 p95 0.65 ign 0 fatal 0 rc 0 lat 357 gc 1,0,0,0,0,0 after dead_tup=22188 pw - 23:06:37
+OK p1 pg1 oltp_delete 4 tps 5692.93 p95 1.16 ign 0 fatal 0 rc 0 lat 3608 gc 0,0,0,0,0,0 after dead_tup=53134 pw - 23:10:54
+OK p1 pg1 oltp_delete 16 tps 21213.25 p95 1.30 ign 0 fatal 0 rc 0 lat 357 gc 0,0,0,0,0,0 after dead_tup=184296 pw - 23:11:39
+OK p1 pg1 oltp_insert 1 tps 2431.15 p95 0.65 ign 0 fatal 0 rc 0 lat 350 gc 0,0,0,0,0,0 after dead_tup=0 pw - 23:12:23
+OK p1 pg1 oltp_insert 4 tps 5673.34 p95 1.21 ign 0 fatal 0 rc 0 lat 347 gc 0,0,0,0,0,0 after dead_tup=0 pw - 23:13:07
+OK p1 pg1 oltp_insert 16 tps 21232.47 p95 1.23 ign 0 fatal 0 rc 0 lat 345 gc 24,16,0,0,0,22 after dead_tup=0 pw - 23:13:52
+OK p1 pg1 oltp_insert 64 tps 45615.52 p95 2.11 ign 0 fatal 0 rc 0 lat 355 gc 68,108,107,82,100,72 after dead_tup=0 pw - 23:14:36
+OK p1 pg2 oltp_point_select 1 tps 30355.78 p95 0.04 ign 0 fatal 0 rc 0 lat 340 gc - after - pw - 23:15:23
+OK p1 pg2 oltp_point_select 4 tps 100892.97 p95 0.04 ign 0 fatal 0 rc 0 lat 341 gc - after - pw - 23:16:04
+OK p1 pg2 oltp_point_select 16 tps 166778.32 p95 0.15 ign 0 fatal 0 rc 0 lat 389 gc - after - pw - 23:16:44
+OK p1 pg2 oltp_read_only 1 tps 1230.36 p95 0.90 ign 0 fatal 0 rc 0 lat 356 gc - after - pw - 23:17:24
+OK p1 pg2 oltp_read_only 4 tps 3814.72 p95 1.14 ign 0 fatal 0 rc 0 lat 344 gc - after - pw - 23:18:05
+OK p1 pg2 oltp_read_only 16 tps 5699.65 p95 3.55 ign 0 fatal 0 rc 0 lat 382 gc - after - pw - 23:18:45
+OK p1 pg2 oltp_read_write 1 tps 986.78 p95 1.21 ign 0 fatal 0 rc 0 lat 340 gc 1,0,0,0,0,0 after dead_tup=26421 pw - 23:19:29
+OK p1 pg2 oltp_read_write 4 tps 3016.53 p95 1.61 ign 0 fatal 0 rc 0 lat 352 gc 2,4,1,1,1,0 after dead_tup=71101 pw - 23:20:14
+OK p1 pg2 oltp_read_write 16 tps 4149.92 p95 5.37 ign 0 fatal 0 rc 0 lat 358 gc 2,5,6,6,14,6 after dead_tup=92983 pw - 23:20:58
+OK p1 pg2 oltp_update_non_index 1 tps 20980.97 p95 0.06 ign 0 fatal 0 rc 0 lat 366 gc 0,2,0,2,6,1 after dead_tup=59818 pw - 23:21:43
+OK p1 pg2 oltp_update_non_index 4 tps 61446.05 p95 0.07 ign 0 fatal 0 rc 0 lat 337 gc 9,7,8,7,9,9 after dead_tup=84299 pw - 23:22:27
+OK p1 pg2 oltp_update_non_index 16 tps 82165.64 p95 0.26 ign 0 fatal 0 rc 0 lat 356 gc 17314,46,1,43,60,41 after dead_tup=91839 pw - 23:23:12
+OK p1 pg2 oltp_update_non_index 64 tps 69769.38 p95 4.41 ign 0 fatal 0 rc 0 lat 354 gc 30191,31861,531,571,286,538 after dead_tup=95801 pw - 23:23:57
+OK p1 pg2 oltp_update_index 1 tps 17760.56 p95 0.08 ign 0 fatal 0 rc 0 lat 457 gc 0,2,0,1,0,1 after dead_tup=178991 pw - 23:24:42
+OK p1 pg2 oltp_update_index 4 tps 44563.19 p95 0.10 ign 0 fatal 0 rc 0 lat 354 gc 5,71,8,0,6,4 after dead_tup=455550 pw - 23:25:27
+OK p1 pg2 oltp_update_index 16 tps 60102.25 p95 0.35 ign 0 fatal 0 rc 0 lat 350 gc 40,42,36,3,33,9 after dead_tup=607754 pw - 23:26:13
+OK p1 pg2 oltp_update_index 64 tps 23710.87 p95 3.13 ign 0 fatal 0 rc 0 lat 351 gc 4980,486,14518,29106,2894,33707,19407 after dead_tup=267804 pw - 23:27:04
+OK p1 pg2 oltp_delete 1 tps 26062.76 p95 0.05 ign 0 fatal 0 rc 0 lat 355 gc 1,2,0,6,0,0 after dead_tup=227503 pw - 23:27:54
+OK p1 pg2 oltp_delete 4 tps 86753.92 p95 0.05 ign 0 fatal 0 rc 0 lat 344 gc 10,10,8,0,3,0 after dead_tup=565222 pw - 23:28:39
+OK p1 pg2 oltp_delete 16 tps 122885.48 p95 0.19 ign 0 fatal 0 rc 0 lat 420 gc 37366,37,669,27,27,16 after dead_tup=685697 pw - 23:29:24
+OK p1 pg2 oltp_insert 1 tps 16416.61 p95 0.08 ign 0 fatal 0 rc 0 lat 378 gc 0,0,1,1,1,0 after dead_tup=0 pw - 23:30:27
+OK p1 pg2 oltp_insert 4 tps 54242.86 p95 0.09 ign 0 fatal 0 rc 0 lat 349 gc 6,9,6,6,5,5 after dead_tup=0 pw - 23:31:13
+OK p1 pg2 oltp_insert 16 tps 75675.14 p95 0.37 ign 0 fatal 0 rc 0 lat 358 gc 58633,34,30,15,50,53 after dead_tup=0 pw - 23:31:59
+OK p1 pg2 oltp_insert 64 tps 67085.27 p95 3.82 ign 0 fatal 0 rc 0 lat 473 gc 392,32767,448,464,411,502 after dead_tup=0 pw - 23:32:45
+OK p1 fb2z oltp_update_non_index 1 tps 12098.33 p95 0.10 ign 0 fatal 0 rc 0 lat 354 gc 85,100,31,19,39,70 after versions=0,max_versions=0 pw 5.13 23:33:31
+OK p1 fb2z oltp_update_non_index 16 tps 20341.67 p95 2.26 ign 0 fatal 0 rc 0 lat 346 gc 1756,1181,1716,2245,4479,7216 after versions=0,max_versions=0 pw 4.72 23:34:17
+OK p1 fb2z oltp_insert 1 tps 7688.79 p95 0.15 ign 0 fatal 0 rc 0 lat 353 gc 71,39,25,99,75,45 after versions=0,max_versions=0 pw 6.07 23:35:03
+OK p1 fb2z oltp_insert 16 tps 25022.06 p95 1.01 ign 0 fatal 0 rc 0 lat 343 gc 1614,1687,1681,1746,1647,1363 after versions=0,max_versions=0 pw 4.85 23:35:50
+OK p2 fb2z oltp_update_non_index 1 tps 10584.01 p95 0.10 ign 0 fatal 0 rc 0 lat 424 gc 17,10,70,54,13,54 after versions=0,max_versions=0 pw 5.13 23:36:37
+OK p2 fb2z oltp_update_non_index 16 tps 22120.73 p95 1.89 ign 0 fatal 0 rc 0 lat 360 gc 1490,1800,2082,4947,1713,10708,371 after versions=0,max_versions=0 pw 4.68 23:37:27
+OK p2 fb2z oltp_insert 1 tps 7755.82 p95 0.14 ign 0 fatal 0 rc 0 lat 480 gc 91,36,57,60,25,73 after versions=0,max_versions=0 pw 6.07 23:38:14
+OK p2 fb2z oltp_insert 16 tps 24130.58 p95 1.04 ign 0 fatal 0 rc 0 lat 372 gc 1418,1719,1609,1628,1575,1401 after versions=0,max_versions=0 pw 4.84 23:39:01
+OK p2 pg2 oltp_point_select 1 tps 30631.53 p95 0.04 ign 0 fatal 0 rc 0 lat 359 gc - after - pw - 23:39:47
+OK p2 pg2 oltp_point_select 4 tps 98497.49 p95 0.05 ign 0 fatal 0 rc 0 lat 343 gc - after - pw - 23:40:27
+OK p2 pg2 oltp_point_select 16 tps 160145.60 p95 0.15 ign 0 fatal 0 rc 0 lat 350 gc - after - pw - 23:41:08
+OK p2 pg2 oltp_read_only 1 tps 1240.37 p95 0.89 ign 0 fatal 0 rc 0 lat 380 gc - after - pw - 23:41:48
+OK p2 pg2 oltp_read_only 4 tps 3831.76 p95 1.14 ign 0 fatal 0 rc 0 lat 343 gc - after - pw - 23:42:28
+OK p2 pg2 oltp_read_only 16 tps 5617.91 p95 3.82 ign 0 fatal 0 rc 0 lat 372 gc - after - pw - 23:43:09
+OK p2 pg2 oltp_read_write 1 tps 984.23 p95 1.21 ign 0 fatal 0 rc 0 lat 347 gc 0,0,0,0,0,0 after dead_tup=26214 pw - 23:43:54
+OK p2 pg2 oltp_read_write 4 tps 3085.62 p95 1.55 ign 0 fatal 0 rc 0 lat 358 gc 0,1,0,1,1,3 after dead_tup=70899 pw - 23:44:38
+OK p2 pg2 oltp_read_write 16 tps 3852.46 p95 5.67 ign 0 fatal 0 rc 0 lat 349 gc 1,10,2,5,5,10 after dead_tup=88552 pw - 23:45:23
+OK p2 pg2 oltp_update_non_index 1 tps 20607.94 p95 0.06 ign 0 fatal 0 rc 0 lat 356 gc 0,0,2,0,0,0 after dead_tup=59552 pw - 23:46:08
+OK p2 pg2 oltp_update_non_index 4 tps 62320.92 p95 0.07 ign 0 fatal 0 rc 0 lat 358 gc 16,0,6,7,0,8 after dead_tup=84426 pw - 23:46:52
+OK p2 pg2 oltp_update_non_index 16 tps 74009.39 p95 0.26 ign 0 fatal 0 rc 0 lat 493 gc 111,11,30,44,15,48 after dead_tup=84635 pw - 23:47:38
+OK p2 pg2 oltp_update_non_index 64 tps 66452.63 p95 4.65 ign 0 fatal 0 rc 0 lat 367 gc 515,400,624,705,5,951 after dead_tup=85714 pw - 23:48:34
+OK p2 pg2 oltp_update_index 1 tps 11501.80 p95 0.08 ign 0 fatal 0 rc 0 lat 351 gc 2,2,1,2,0,0,0 after dead_tup=134021 pw - 23:49:24
+OK p2 pg2 oltp_update_index 4 tps 46538.06 p95 0.09 ign 0 fatal 0 rc 0 lat 359 gc 1,9,8,0,8,0 after dead_tup=474563 pw - 23:51:57
+OK p2 pg2 oltp_update_index 16 tps 62808.93 p95 0.34 ign 0 fatal 0 rc 0 lat 487 gc 156,29,50,5,16,48 after dead_tup=623132 pw - 23:52:43
+OK p2 pg2 oltp_update_index 64 tps 61013.01 p95 4.57 ign 0 fatal 0 rc 0 lat 351 gc 50010,25966,23248,574,161,392 after dead_tup=588375 pw - 23:53:28
+OK p2 pg2 oltp_delete 1 tps 24731.74 p95 0.05 ign 0 fatal 0 rc 0 lat 350 gc 0,0,1,0,0,0 after dead_tup=219573 pw - 23:54:13
+OK p2 pg2 oltp_delete 4 tps 87226.48 p95 0.05 ign 0 fatal 0 rc 0 lat 357 gc 11,0,0,6,6,6 after dead_tup=566218 pw - 23:54:59
+OK p2 pg2 oltp_delete 16 tps 118004.30 p95 0.19 ign 0 fatal 0 rc 0 lat 404 gc 21,23,17,35,34,24 after dead_tup=672062 pw - 23:56:05
+OK p2 pg2 oltp_insert 1 tps 17020.09 p95 0.08 ign 0 fatal 0 rc 0 lat 363 gc 0,0,0,1,0,0 after dead_tup=0 pw - 23:56:50
+OK p2 pg2 oltp_insert 4 tps 55922.88 p95 0.09 ign 0 fatal 0 rc 0 lat 431 gc 8,6,0,5,8,6 after dead_tup=0 pw - 23:57:36
+OK p2 pg2 oltp_insert 16 tps 76828.63 p95 0.37 ign 0 fatal 0 rc 0 lat 353 gc 81,43,35,29,10,10 after dead_tup=0 pw - 23:58:21
+OK p2 pg2 oltp_insert 64 tps 67827.16 p95 3.96 ign 0 fatal 0 rc 0 lat 345 gc 83497,486,220,410,440,682 after dead_tup=0 pw - 23:59:06
+OK p2 pg1 oltp_point_select 1 tps 30905.74 p95 0.04 ign 0 fatal 0 rc 0 lat 365 gc - after - pw - 23:59:52
+OK p2 pg1 oltp_point_select 4 tps 100405.40 p95 0.05 ign 0 fatal 0 rc 0 lat 342 gc - after - pw - 00:00:32
+OK p2 pg1 oltp_point_select 16 tps 162390.07 p95 0.15 ign 0 fatal 0 rc 0 lat 366 gc - after - pw - 00:01:13
+OK p2 pg1 oltp_read_only 1 tps 1244.69 p95 0.90 ign 0 fatal 0 rc 0 lat 353 gc - after - pw - 00:01:53
+OK p2 pg1 oltp_read_only 4 tps 3890.92 p95 1.14 ign 0 fatal 0 rc 0 lat 375 gc - after - pw - 00:02:33
+OK p2 pg1 oltp_read_only 16 tps 5509.89 p95 4.03 ign 0 fatal 0 rc 0 lat 347 gc - after - pw - 00:03:13
+OK p2 pg1 oltp_read_write 1 tps 264.86 p95 2.18 ign 0 fatal 0 rc 0 lat 360 gc 0,0,0,0,0,0 after dead_tup=10894 pw - 00:05:00
+OK p2 pg1 oltp_read_write 4 tps 638.98 p95 31.94 ign 0 fatal 0 rc 0 lat 352 gc 2,0,0,0,0,0 after dead_tup=24223 pw - 00:07:12
+OK p2 pg1 oltp_read_write 16 tps 3823.87 p95 5.77 ign 0 fatal 0 rc 0 lat 341 gc 11,15,12,9,9,7 after dead_tup=86919 pw - 00:08:19
+OK p2 pg1 oltp_update_non_index 1 tps 2390.49 p95 0.67 ign 0 fatal 0 rc 0 lat 349 gc 0,0,0,0,0,0 after dead_tup=21909 pw - 00:09:03
+OK p2 pg1 oltp_update_non_index 4 tps 5351.63 p95 1.23 ign 0 fatal 0 rc 0 lat 361 gc 0,0,4,4,0,4 after dead_tup=39402 pw - 00:09:48
+OK p2 pg1 oltp_update_non_index 16 tps 17060.82 p95 1.44 ign 0 fatal 0 rc 0 lat 344 gc 0,16,0,0,16,0 after dead_tup=56329 pw - 00:10:32
+OK p2 pg1 oltp_update_non_index 64 tps 23331.13 p95 3.62 ign 0 fatal 0 rc 0 lat 371 gc 120,67,78,0,78,89 after dead_tup=64495 pw - 00:11:27
+OK p2 pg1 oltp_update_index 1 tps 2034.62 p95 0.67 ign 0 fatal 0 rc 0 lat 493 gc 0,0,0,0,0,0 after dead_tup=20290 pw - 00:12:12
+OK p2 pg1 oltp_update_index 4 tps 4353.61 p95 1.25 ign 0 fatal 0 rc 0 lat 354 gc 0,0,4,0,0,0 after dead_tup=43941 pw - 00:12:57
+OK p2 pg1 oltp_update_index 16 tps 12352.21 p95 1.73 ign 0 fatal 0 rc 0 lat 491 gc 0,0,0,0,0,0 after dead_tup=122732 pw - 00:13:42
+OK p2 pg1 oltp_update_index 64 tps 16984.11 p95 21.89 ign 0 fatal 0 rc 0 lat 337 gc 0,0,0,0,0,0 after dead_tup=184666 pw - 00:14:27
+OK p2 pg1 oltp_delete 1 tps 2174.65 p95 0.65 ign 0 fatal 0 rc 0 lat 465 gc 0,0,0,0,0,0 after dead_tup=21394 pw - 00:15:12
+OK p2 pg1 oltp_delete 4 tps 5356.27 p95 1.23 ign 0 fatal 0 rc 0 lat 486 gc 0,0,0,0,0,0 after dead_tup=50424 pw - 00:15:58
+OK p2 pg1 oltp_delete 16 tps 20294.20 p95 1.34 ign 0 fatal 0 rc 0 lat 351 gc 14,0,0,0,0,0 after dead_tup=177994 pw - 00:16:42
+OK p2 pg1 oltp_insert 1 tps 2197.61 p95 0.67 ign 0 fatal 0 rc 0 lat 430 gc 0,0,0,0,0,0 after dead_tup=0 pw - 00:17:27
+OK p2 pg1 oltp_insert 4 tps 5014.57 p95 1.21 ign 0 fatal 0 rc 0 lat 350 gc 0,0,0,0,0,0 after dead_tup=0 pw - 00:18:12
+OK p2 pg1 oltp_insert 16 tps 19151.96 p95 1.23 ign 0 fatal 0 rc 0 lat 353 gc 16,0,0,0,0,0 after dead_tup=0 pw - 00:18:57
+OK p2 pg1 oltp_insert 64 tps 41933.65 p95 2.14 ign 0 fatal 0 rc 0 lat 374 gc 88,121,137,0,133,140 after dead_tup=0 pw - 00:19:42
+OK p2 my0 oltp_point_select 1 tps 23484.96 p95 0.05 ign 0 fatal 0 rc 0 lat 344 gc - after - pw - 00:20:30
+OK p2 my0 oltp_point_select 4 tps 75229.09 p95 0.06 ign 0 fatal 0 rc 0 lat 347 gc - after - pw - 00:21:10
+OK p2 my0 oltp_point_select 16 tps 119381.88 p95 0.20 ign 0 fatal 0 rc 0 lat 352 gc - after - pw - 00:21:51
+OK p2 my0 oltp_read_only 1 tps 1019.17 p95 1.08 ign 0 fatal 0 rc 0 lat 373 gc - after - pw - 00:22:31
+OK p2 my0 oltp_read_only 4 tps 3113.77 p95 1.44 ign 0 fatal 0 rc 0 lat 379 gc - after - pw - 00:23:11
+OK p2 my0 oltp_read_only 16 tps 4408.26 p95 4.41 ign 0 fatal 0 rc 0 lat 357 gc - after - pw - 00:23:52
+OK p2 my0 oltp_read_write 1 tps 787.55 p95 1.55 ign 0 fatal 0 rc 0 lat 353 gc 32,250,13,23,8,20 after history_len=0 pw - 00:24:41
+OK p2 my0 oltp_read_write 4 tps 2536.46 p95 1.82 ign 1 fatal 0 rc 0 lat 346 gc 30,39,1760,2101,2463,2441 after history_len=1942 pw - 00:25:25
+OK p2 my0 oltp_read_write 16 tps 3444.18 p95 6.32 ign 1 fatal 0 rc 0 lat 355 gc 1771,1691,341,1349,979,1228 after history_len=0 pw - 00:26:09
+OK p2 my0 oltp_update_non_index 1 tps 18281.98 p95 0.07 ign 0 fatal 0 rc 0 lat 347 gc 6465,5839,5957,4688,3071,3521 after history_len=1105 pw - 00:27:04
+OK p2 my0 oltp_update_non_index 4 tps 57808.09 p95 0.08 ign 0 fatal 0 rc 0 lat 374 gc 31620,31052,30691,29429,31890,22077 after history_len=18237 pw - 00:27:49
+OK p2 my0 oltp_update_non_index 16 tps 81069.22 p95 0.28 ign 0 fatal 0 rc 0 lat 363 gc 447247,709550,971712,1144104,1292585,1488953 after history_len=1654559 pw - 00:28:46
+OK p2 my0 oltp_update_non_index 64 tps 79084.05 p95 1.06 ign 0 fatal 0 rc 0 lat 350 gc 784386,1182391,1580736,1941168,2183171,2560778 after history_len=2773475 pw - 00:29:48
+OK p2 my0 oltp_update_index 1 tps 13271.79 p95 0.11 ign 0 fatal 0 rc 0 lat 352 gc 1423,920,1503,1747,1700,1495 after history_len=482 pw - 00:30:39
+OK p2 my0 oltp_update_index 4 tps 31410.75 p95 0.24 ign 0 fatal 0 rc 0 lat 354 gc 48343,20361,7385,6083,8857,7346 after history_len=8071 pw - 00:31:23
+OK p2 my0 oltp_update_index 16 tps 76921.16 p95 0.30 ign 0 fatal 0 rc 0 lat 345 gc 482281,763425,1023180,1252089,1524079,1735895 after history_len=1812090 pw - 00:32:07
+OK p2 my0 oltp_update_index 64 tps 77156.34 p95 1.08 ign 0 fatal 0 rc 0 lat 347 gc 671896,1035554,1405844,1772265,2142642,2501991 after history_len=2694313 pw - 00:32:52
+OK p2 my0 oltp_delete 1 tps 20535.50 p95 0.06 ign 0 fatal 0 rc 0 lat 392 gc 17250,16822,16265,15524,15319,14554 after history_len=12201 pw - 00:33:37
+OK p2 my0 oltp_delete 4 tps 66709.37 p95 0.07 ign 0 fatal 0 rc 0 lat 345 gc 27017,24318,13755,11935,10884,8827 after history_len=799 pw - 00:34:21
+OK p2 my0 oltp_delete 16 tps 100519.21 p95 0.25 ign 0 fatal 0 rc 0 lat 356 gc 550415,729817,883331,994344,1061046,1077563 after history_len=839104 pw - 00:35:05
+OK p2 my0 oltp_insert 1 tps 20269.87 p95 0.06 ign 0 fatal 0 rc 0 lat 494 gc 14084,14274,13697,14211,14140,14277 after history_len=11153 pw - 00:35:49
+OK p2 my0 oltp_insert 4 tps 62534.93 p95 0.07 ign 0 fatal 0 rc 0 lat 353 gc 28514,31273,31463,31844,32764,31295 after history_len=22186 pw - 00:36:33
+OK p2 my0 oltp_insert 16 tps 84233.15 p95 0.30 ign 0 fatal 0 rc 0 lat 354 gc 14728,27332,17540,37872,41534,75753 after history_len=0 pw - 00:37:18
+OK p2 my0 oltp_insert 64 tps 68392.49 p95 2.91 ign 0 fatal 0 rc 0 lat 348 gc 323067,303090,470817,620886,663113,713085 after history_len=0 pw - 00:38:02
+OK p2 my2 oltp_point_select 1 tps 23214.93 p95 0.05 ign 0 fatal 0 rc 0 lat 352 gc - after - pw - 00:38:48
+OK p2 my2 oltp_point_select 4 tps 74445.17 p95 0.06 ign 0 fatal 0 rc 0 lat 349 gc - after - pw - 00:39:28
+OK p2 my2 oltp_point_select 16 tps 116667.76 p95 0.20 ign 0 fatal 0 rc 0 lat 368 gc - after - pw - 00:40:09
+OK p2 my2 oltp_read_only 1 tps 1004.50 p95 1.08 ign 0 fatal 0 rc 0 lat 364 gc - after - pw - 00:40:49
+OK p2 my2 oltp_read_only 4 tps 3092.11 p95 1.47 ign 0 fatal 0 rc 0 lat 368 gc - after - pw - 00:41:29
+OK p2 my2 oltp_read_only 16 tps 4258.86 p95 4.82 ign 0 fatal 0 rc 0 lat 360 gc - after - pw - 00:42:10
+OK p2 my2 oltp_read_write 1 tps 749.39 p95 1.67 ign 0 fatal 0 rc 0 lat 362 gc 156,208,226,243,262,271 after history_len=159 pw - 00:42:54
+OK p2 my2 oltp_read_write 4 tps 2449.05 p95 1.93 ign 0 fatal 0 rc 0 lat 364 gc 493,462,432,410,411,411 after history_len=0 pw - 00:43:38
+OK p2 my2 oltp_read_write 16 tps 3358.20 p95 6.55 ign 4 fatal 0 rc 0 lat 352 gc 2553,1953,2330,2037,1877,1879 after history_len=785 pw - 00:44:22
+OK p2 my2 oltp_update_non_index 1 tps 15604.97 p95 0.09 ign 0 fatal 0 rc 0 lat 369 gc 14411,14845,14742,14351,14584,12620 after history_len=12266 pw - 00:45:07
+OK p2 my2 oltp_update_non_index 4 tps 48542.69 p95 0.11 ign 0 fatal 0 rc 0 lat 364 gc 3285,1462,21596,44480,44710,44014 after history_len=32537 pw - 00:45:51
+OK p2 my2 oltp_update_non_index 16 tps 64790.16 p95 0.40 ign 0 fatal 0 rc 0 lat 345 gc 39287,39971,35905,30458,33306,31327 after history_len=14280 pw - 00:46:35
+OK p2 my2 oltp_update_non_index 64 tps 62911.08 p95 1.93 ign 0 fatal 0 rc 0 lat 351 gc 17995,55971,18381,5674,44351,12793 after history_len=0 pw - 00:47:20
+OK p2 my2 oltp_update_index 1 tps 10128.47 p95 0.19 ign 0 fatal 0 rc 0 lat 346 gc 783,9626,4335,7352,10326,6488 after history_len=8075 pw - 00:48:05
+OK p2 my2 oltp_update_index 4 tps 30629.68 p95 0.27 ign 0 fatal 0 rc 0 lat 373 gc 32118,19197,27924,13267,17498,7687 after history_len=7 pw - 00:48:50
+OK p2 my2 oltp_update_index 16 tps 46874.50 p95 0.70 ign 0 fatal 0 rc 0 lat 349 gc 5545,16812,24042,79029,147069,189058 after history_len=138295 pw - 00:49:36
+OK p2 my2 oltp_update_index 64 tps 55826.02 p95 2.22 ign 0 fatal 0 rc 0 lat 446 gc 209518,254538,256817,291283,307929,334807 after history_len=205588 pw - 00:50:22
+OK p2 my2 oltp_delete 1 tps 17611.55 p95 0.08 ign 0 fatal 0 rc 0 lat 449 gc 13891,13760,13131,12441,11579,11488 after history_len=8666 pw - 00:51:08
+OK p2 my2 oltp_delete 4 tps 58426.95 p95 0.10 ign 0 fatal 0 rc 0 lat 482 gc 28591,26241,18337,16640,12594,7598 after history_len=0 pw - 00:51:54
+OK p2 my2 oltp_delete 16 tps 76504.90 p95 0.40 ign 0 fatal 0 rc 0 lat 353 gc 28782,23248,15423,12666,10901,35402 after history_len=17830 pw - 00:52:40
+OK p2 my2 oltp_insert 1 tps 17038.48 p95 0.08 ign 0 fatal 0 rc 0 lat 364 gc 17196,16686,15644,15632,14807,14473 after history_len=11292 pw - 00:53:26
+OK p2 my2 oltp_insert 4 tps 48933.33 p95 0.11 ign 0 fatal 0 rc 0 lat 438 gc 1169,50419,42257,31278,26198,29413 after history_len=17389 pw - 00:54:11
+OK p2 my2 oltp_insert 16 tps 67637.56 p95 0.40 ign 0 fatal 0 rc 0 lat 468 gc 40731,44586,41783,39205,40178,40676 after history_len=25373 pw - 00:54:57
+OK p2 my2 oltp_insert 64 tps 60373.09 p95 2.11 ign 0 fatal 0 rc 0 lat 368 gc 28166,16180,32102,12678,24283,41816 after history_len=0 pw - 00:55:42
+OK p2 my1 oltp_point_select 1 tps 23386.65 p95 0.05 ign 0 fatal 0 rc 0 lat 370 gc - after - pw - 00:56:28
+OK p2 my1 oltp_point_select 4 tps 74135.48 p95 0.06 ign 0 fatal 0 rc 0 lat 361 gc - after - pw - 00:57:08
+OK p2 my1 oltp_point_select 16 tps 118829.36 p95 0.20 ign 0 fatal 0 rc 0 lat 357 gc - after - pw - 00:57:48
+OK p2 my1 oltp_read_only 1 tps 1010.20 p95 1.08 ign 0 fatal 0 rc 0 lat 369 gc - after - pw - 00:58:29
+OK p2 my1 oltp_read_only 4 tps 3145.09 p95 1.47 ign 0 fatal 0 rc 0 lat 362 gc - after - pw - 00:59:09
+OK p2 my1 oltp_read_only 16 tps 4380.18 p95 4.49 ign 0 fatal 0 rc 0 lat 356 gc - after - pw - 00:59:49
+OK p2 my1 oltp_read_write 1 tps 185.26 p95 4.74 ign 0 fatal 0 rc 0 lat 367 gc 421,172,146,67,59,65 after history_len=8 pw - 01:01:12
+OK p2 my1 oltp_read_write 4 tps 1920.31 p95 2.66 ign 1 fatal 0 rc 0 lat 351 gc 1302,1145,1413,1378,1439,1557 after history_len=1247 pw - 01:02:16
+OK p2 my1 oltp_read_write 16 tps 3204.69 p95 6.67 ign 2 fatal 0 rc 0 lat 343 gc 2273,1109,67,300,403,421 after history_len=0 pw - 01:03:11
+OK p2 my1 oltp_update_non_index 1 tps 2139.68 p95 0.70 ign 0 fatal 0 rc 0 lat 357 gc 2164,26,69,111,159,196 after history_len=0 pw - 01:06:43
+OK p2 my1 oltp_update_non_index 4 tps 4752.26 p95 1.30 ign 0 fatal 0 rc 0 lat 345 gc 4416,4347,4737,28,107,186 after history_len=0 pw - 01:07:27
+OK p2 my1 oltp_update_non_index 16 tps 17028.44 p95 1.37 ign 0 fatal 0 rc 0 lat 363 gc 715,1174,1280,1902,2309,2655 after history_len=160 pw - 01:08:12
+OK p2 my1 oltp_update_non_index 64 tps 58018.96 p95 1.67 ign 0 fatal 0 rc 0 lat 354 gc 10577,12770,14815,16577,18805,22598 after history_len=9321 pw - 01:08:56
+OK p2 my1 oltp_update_index 1 tps 1956.33 p95 0.75 ign 0 fatal 0 rc 0 lat 359 gc 1901,1188,4,58,90,124 after history_len=0 pw - 01:09:41
+OK p2 my1 oltp_update_index 4 tps 4528.36 p95 1.39 ign 0 fatal 0 rc 0 lat 346 gc 196,884,711,740,815,911 after history_len=0 pw - 01:10:25
+OK p2 my1 oltp_update_index 16 tps 15379.71 p95 1.96 ign 0 fatal 0 rc 0 lat 350 gc 1197,3877,897,2753,3355,3081 after history_len=1206 pw - 01:11:09
+OK p2 my1 oltp_update_index 64 tps 18312.96 p95 9.91 ign 0 fatal 0 rc 0 lat 357 gc 0,2936,4355,6065,36333,1038 after history_len=10328 pw - 01:11:54
+OK p2 my1 oltp_delete 1 tps 1967.02 p95 0.70 ign 0 fatal 0 rc 0 lat 469 gc 822,863,883,882,940,948 after history_len=651 pw - 01:12:39
+OK p2 my1 oltp_delete 4 tps 4369.69 p95 1.30 ign 0 fatal 0 rc 0 lat 355 gc 4076,2349,51,143,147,163 after history_len=0 pw - 01:13:25
+OK p2 my1 oltp_delete 16 tps 20290.74 p95 1.27 ign 0 fatal 0 rc 0 lat 449 gc 10722,11266,11502,13540,13832,14454 after history_len=10775 pw - 01:14:11
+OK p2 my1 oltp_insert 1 tps 2113.48 p95 0.69 ign 0 fatal 0 rc 0 lat 386 gc 89,132,175,184,271,292 after history_len=0 pw - 01:14:55
+OK p2 my1 oltp_insert 4 tps 4501.04 p95 1.27 ign 0 fatal 0 rc 0 lat 443 gc 3002,3161,3180,3266,3246,3215 after history_len=2481 pw - 01:15:41
+OK p2 my1 oltp_insert 16 tps 16633.60 p95 1.34 ign 0 fatal 0 rc 0 lat 361 gc 13630,14753,14883,12683,15713,15182 after history_len=12277 pw - 01:16:26
+OK p2 my1 oltp_insert 64 tps 54103.92 p95 1.61 ign 0 fatal 0 rc 0 lat 347 gc 14199,10514,14404,13891,15157,15973 after history_len=4258 pw - 01:17:12
+OK p2 fb3 oltp_point_select 1 tps 21292.68 p95 0.06 ign 0 fatal 0 rc 0 lat 360 gc - after - pw 0.00 01:18:01
+OK p2 fb3 oltp_point_select 4 tps 70461.96 p95 0.07 ign 0 fatal 0 rc 0 lat 357 gc - after - pw 0.00 01:18:41
+OK p2 fb3 oltp_point_select 16 tps 97162.09 p95 0.25 ign 0 fatal 0 rc 0 lat 366 gc - after - pw 0.00 01:19:21
+OK p2 fb3 oltp_read_only 1 tps 750.50 p95 1.50 ign 0 fatal 0 rc 0 lat 377 gc - after - pw 0.07 01:20:01
+OK p2 fb3 oltp_read_only 4 tps 2273.56 p95 1.96 ign 0 fatal 0 rc 0 lat 364 gc - after - pw 0.07 01:20:42
+OK p2 fb3 oltp_read_only 16 tps 2953.78 p95 6.79 ign 0 fatal 0 rc 0 lat 365 gc - after - pw 0.07 01:21:22
+OK p2 fb3 oltp_read_write 1 tps 601.51 p95 1.89 ign 0 fatal 0 rc 0 lat 351 gc 2,2,3,2,3,2 after versions=1258,max_versions=1 pw 1.15 01:22:08
+OK p2 fb3 oltp_read_write 4 tps 1819.76 p95 2.43 ign 0 fatal 0 rc 0 lat 365 gc 8,8,8,8,8,9 after versions=893,max_versions=1 pw 1.10 01:22:53
+OK p2 fb3 oltp_read_write 16 tps 2319.45 p95 9.06 ign 2 fatal 0 rc 0 lat 359 gc 39,38,41,41,42,43 after versions=364,max_versions=1 pw 1.00 01:23:39
+OK p2 fb3 oltp_update_non_index 1 tps 13263.80 p95 0.10 ign 0 fatal 0 rc 0 lat 362 gc 97,11,93,12,23,35 after versions=0,max_versions=0 pw 5.13 01:24:24
+OK p2 fb3 oltp_update_non_index 4 tps 35102.19 p95 0.20 ign 0 fatal 0 rc 0 lat 405 gc 414,237,357,357,361,339 after versions=0,max_versions=0 pw 5.01 01:25:20
+OK p2 fb3 oltp_update_non_index 16 tps 20224.08 p95 2.30 ign 0 fatal 0 rc 0 lat 423 gc 1506,1650,1543,1614,1582,1403 after versions=0,max_versions=0 pw 4.74 01:26:05
+OK p2 fb3 oltp_update_non_index 64 tps 21230.11 p95 7.70 ign 0 fatal 0 rc 0 lat 392 gc 7766,7397,7494,6536,7816,7689 after versions=0,max_versions=0 pw 3.91 01:26:51
+OK p2 fb3 oltp_update_index 1 tps 12168.37 p95 0.12 ign 0 fatal 0 rc 0 lat 361 gc 71,17,43,15,45,61 after versions=0,max_versions=0 pw 7.08 01:27:36
+OK p2 fb3 oltp_update_index 4 tps 29600.27 p95 0.23 ign 0 fatal 0 rc 0 lat 352 gc 325,442,415,326,372,308 after versions=4,max_versions=1 pw 6.89 01:28:21
+OK p2 fb3 oltp_update_index 16 tps 18308.53 p95 2.43 ign 0 fatal 0 rc 0 lat 341 gc 1601,1600,1765,1820,1268,1664 after versions=0,max_versions=0 pw 5.90 01:29:06
+OK p2 fb3 oltp_update_index 64 tps 17093.35 p95 9.22 ign 0 fatal 0 rc 0 lat 340 gc 7109,6605,7807,7243,6729,7101 after versions=0,max_versions=0 pw 4.90 01:29:52
+OK p2 fb3 oltp_delete 1 tps 16361.31 p95 0.08 ign 0 fatal 0 rc 0 lat 351 gc 67,75,57,16,18,60 after versions=135767,max_versions=1 pw 3.11 01:30:37
+OK p2 fb3 oltp_delete 4 tps 46349.72 p95 0.13 ign 0 fatal 0 rc 0 lat 376 gc 93,298,309,201,252,243 after versions=293574,max_versions=1 pw 2.96 01:31:22
+OK p2 fb3 oltp_delete 16 tps 39875.51 p95 0.73 ign 0 fatal 0 rc 0 lat 353 gc 1444,1222,1248,1085,1221,1000 after versions=267645,max_versions=1 pw 2.98 01:32:07
+OK p2 fb3 oltp_insert 1 tps 8287.75 p95 0.14 ign 0 fatal 0 rc 0 lat 351 gc 65,27,57,53,66,49 after versions=0,max_versions=0 pw 6.07 01:32:53
+OK p2 fb3 oltp_insert 4 tps 23127.26 p95 0.19 ign 0 fatal 0 rc 0 lat 341 gc 343,388,399,448,163,294 after versions=0,max_versions=0 pw 5.43 01:33:39
+OK p2 fb3 oltp_insert 16 tps 25269.89 p95 1.01 ign 0 fatal 0 rc 0 lat 353 gc 1653,1279,1547,1632,1425,1493 after versions=0,max_versions=0 pw 4.84 01:35:35
+OK p2 fb3 oltp_insert 64 tps 20833.36 p95 4.74 ign 0 fatal 0 rc 0 lat 369 gc 6625,7190,7195,6946,6426,7040 after versions=0,max_versions=0 pw 4.56 01:37:12
+OK p2 fb2 oltp_point_select 1 tps 21649.47 p95 0.06 ign 0 fatal 0 rc 0 lat 363 gc - after - pw 0.00 01:39:41
+OK p2 fb2 oltp_point_select 4 tps 68892.88 p95 0.07 ign 0 fatal 0 rc 0 lat 353 gc - after - pw 0.00 01:40:21
+OK p2 fb2 oltp_point_select 16 tps 98571.44 p95 0.25 ign 0 fatal 0 rc 0 lat 364 gc - after - pw 0.00 01:41:01
+OK p2 fb2 oltp_read_only 1 tps 757.26 p95 1.47 ign 0 fatal 0 rc 0 lat 383 gc - after - pw 0.07 01:41:41
+OK p2 fb2 oltp_read_only 4 tps 2217.46 p95 2.00 ign 0 fatal 0 rc 0 lat 352 gc - after - pw 0.07 01:42:22
+OK p2 fb2 oltp_read_only 16 tps 2997.47 p95 6.79 ign 0 fatal 0 rc 0 lat 365 gc - after - pw 0.07 01:43:02
+OK p2 fb2 oltp_read_write 1 tps 594.81 p95 1.82 ign 0 fatal 0 rc 0 lat 357 gc 2,2,2,2,3,2 after versions=1193,max_versions=1 pw 1.15 01:43:47
+OK p2 fb2 oltp_read_write 4 tps 1771.99 p95 2.52 ign 0 fatal 0 rc 0 lat 341 gc 8,8,9,8,8,8 after versions=819,max_versions=1 pw 1.09 01:44:32
+OK p2 fb2 oltp_read_write 16 tps 2167.63 p95 10.46 ign 3 fatal 0 rc 0 lat 371 gc 29,39,43,40,36,38 after versions=298,max_versions=1 pw 1.00 01:45:18
+OK p2 fb2 oltp_update_non_index 1 tps 12205.14 p95 0.10 ign 0 fatal 0 rc 0 lat 359 gc 34,29,12,64,100,24 after versions=0,max_versions=0 pw 5.13 01:46:03
+OK p2 fb2 oltp_update_non_index 4 tps 35879.10 p95 0.18 ign 0 fatal 0 rc 0 lat 348 gc 436,273,405,355,414,259 after versions=0,max_versions=0 pw 4.97 01:46:48
+OK p2 fb2 oltp_update_non_index 16 tps 22104.79 p95 2.03 ign 0 fatal 0 rc 0 lat 359 gc 1765,1607,1500,1495,1770,4134 after versions=0,max_versions=0 pw 4.71 01:47:34
+OK p2 fb2 oltp_update_non_index 64 tps 20656.92 p95 7.84 ign 0 fatal 0 rc 0 lat 350 gc 8564,7146,13570,6847,11143,7066 after versions=0,max_versions=0 pw 3.89 01:48:19
+OK p2 fb2 oltp_update_index 1 tps 9596.96 p95 0.12 ign 0 fatal 0 rc 0 lat 489 gc 64,44,75,79,10,83 after versions=0,max_versions=0 pw 7.09 01:49:16
+OK p2 fb2 oltp_update_index 4 tps 29026.64 p95 0.21 ign 0 fatal 0 rc 0 lat 349 gc 259,397,367,343,388,341 after versions=0,max_versions=0 pw 6.49 01:50:02
+OK p2 fb2 oltp_update_index 16 tps 20375.20 p95 1.93 ign 0 fatal 0 rc 0 lat 361 gc 13788,1863,2018,1540,1751,1684 after versions=0,max_versions=0 pw 5.71 01:50:49
+OK p2 fb2 oltp_update_index 64 tps 18048.06 p95 8.43 ign 0 fatal 0 rc 0 lat 357 gc 7152,7500,7447,6799,6514,7727 after versions=0,max_versions=0 pw 4.88 01:51:34
+OK p2 fb2 oltp_delete 1 tps 12223.24 p95 0.08 ign 0 fatal 0 rc 0 lat 352 gc 87,98,14,61,38,60 after versions=111747,max_versions=1 pw 3.14 01:52:20
+OK p2 fb2 oltp_delete 4 tps 46129.40 p95 0.13 ign 0 fatal 0 rc 0 lat 433 gc 319,1953,321,5150,257,7584 after versions=290570,max_versions=1 pw 2.96 01:53:06
+OK p2 fb2 oltp_delete 16 tps 41972.56 p95 0.69 ign 0 fatal 0 rc 0 lat 356 gc 11600,1300,1288,1243,1269,932 after versions=277478,max_versions=1 pw 2.97 01:53:51
+OK p2 fb2 oltp_insert 1 tps 8163.99 p95 0.14 ign 0 fatal 0 rc 0 lat 475 gc 98,94,57,40,76,27 after versions=0,max_versions=0 pw 6.07 01:54:38
+OK p2 fb2 oltp_insert 4 tps 24776.17 p95 0.19 ign 0 fatal 0 rc 0 lat 352 gc 236,377,378,203,318,318 after versions=0,max_versions=0 pw 5.42 01:55:23
+OK p2 fb2 oltp_insert 16 tps 24786.95 p95 1.03 ign 0 fatal 0 rc 0 lat 340 gc 1679,1505,1585,1595,1644,1440 after versions=0,max_versions=0 pw 4.84 01:56:09
+OK p2 fb2 oltp_insert 64 tps 21038.15 p95 4.65 ign 0 fatal 0 rc 0 lat 349 gc 6714,5513,7159,7199,7207,7107 after versions=0,max_versions=0 pw 4.58 01:56:55
+OK p2 fb1 oltp_point_select 1 tps 21180.78 p95 0.06 ign 0 fatal 0 rc 0 lat 355 gc - after - pw 0.00 01:57:40
+OK p2 fb1 oltp_point_select 4 tps 69153.68 p95 0.07 ign 0 fatal 0 rc 0 lat 349 gc - after - pw 0.00 01:58:21
+OK p2 fb1 oltp_point_select 16 tps 98657.66 p95 0.25 ign 0 fatal 0 rc 0 lat 352 gc - after - pw 0.00 01:59:01
+OK p2 fb1 oltp_read_only 1 tps 569.27 p95 2.07 ign 0 fatal 0 rc 0 lat 359 gc - after - pw 0.07 01:59:41
+OK p2 fb1 oltp_read_only 4 tps 1764.19 p95 2.97 ign 0 fatal 0 rc 0 lat 353 gc - after - pw 0.07 02:00:22
+OK p2 fb1 oltp_read_only 16 tps 2464.12 p95 7.98 ign 0 fatal 0 rc 0 lat 353 gc - after - pw 0.07 02:01:02
+OK p2 fb1 oltp_read_write 1 tps 163.22 p95 8.43 ign 0 fatal 0 rc 0 lat 332 gc 2,2,2,2,2,2 after versions=789,max_versions=1 pw 1.18 02:01:47
+OK p2 fb1 oltp_read_write 4 tps 284.49 p95 31.94 ign 0 fatal 0 rc 0 lat 356 gc 7,9,12,9,8,7 after versions=28,max_versions=1 pw 1.00 02:02:32
+OK p2 fb1 oltp_read_write 16 tps 385.37 p95 49.21 ign 1 fatal 0 rc 0 lat 329 gc 31,26,29,40,28,43 after versions=8,max_versions=1 pw 0.89 02:03:19
+OK p2 fb1 oltp_update_non_index 1 tps 636.71 p95 3.02 ign 0 fatal 0 rc 0 lat 349 gc 15,2,95,51,31,7 after versions=0,max_versions=0 pw 5.13 02:04:04
+OK p2 fb1 oltp_update_non_index 4 tps 1061.29 p95 9.22 ign 0 fatal 0 rc 0 lat 344 gc 269,305,102,259,346,313 after versions=23,max_versions=1 pw 5.01 02:04:49
+OK p2 fb1 oltp_update_non_index 16 tps 986.77 p95 38.25 ign 0 fatal 0 rc 0 lat 418 gc 1246,1493,1650,1586,1523,1261 after versions=374,max_versions=1 pw 4.88 02:05:36
+OK p2 fb1 oltp_update_non_index 64 tps 1046.84 p95 101.13 ign 0 fatal 0 rc 0 lat 349 gc 5572,5469,5393,4337,3653,3475 after versions=1490,max_versions=1 pw 4.61 02:06:25
+OK p2 fb1 oltp_update_index 1 tps 434.76 p95 4.82 ign 0 fatal 0 rc 0 lat 473 gc 97,34,38,59,41,48 after versions=0,max_versions=0 pw 7.23 02:07:14
+OK p2 fb1 oltp_update_index 4 tps 711.49 p95 17.63 ign 0 fatal 0 rc 0 lat 348 gc 417,323,209,242,426,371 after versions=17,max_versions=1 pw 6.97 02:08:00
+OK p2 fb1 oltp_update_index 16 tps 723.82 p95 48.34 ign 0 fatal 0 rc 0 lat 357 gc 1742,1703,1634,1457,1582,1477 after versions=458,max_versions=1 pw 6.66 02:08:46
+OK p2 fb1 oltp_update_index 64 tps 834.57 p95 114.72 ign 0 fatal 0 rc 0 lat 349 gc 1745,1483,6516,4251,2844,6587 after versions=1617,max_versions=1 pw 5.96 02:09:38
+OK p2 fb1 oltp_delete 1 tps 687.62 p95 2.07 ign 0 fatal 0 rc 0 lat 450 gc 52,78,92,61,77,85 after versions=6935,max_versions=1 pw 3.97 02:10:28
+OK p2 fb1 oltp_delete 4 tps 1483.19 p95 4.41 ign 0 fatal 0 rc 0 lat 339 gc 273,282,312,328,276,308 after versions=14490,max_versions=1 pw 3.71 02:11:14
+OK p2 fb1 oltp_delete 16 tps 1484.34 p95 16.12 ign 0 fatal 0 rc 0 lat 358 gc 1437,709,1620,1475,1195,904 after versions=14442,max_versions=1 pw 3.65 02:11:59
+OK p2 fb1 oltp_insert 1 tps 367.44 p95 3.82 ign 0 fatal 0 rc 0 lat 352 gc 8,23,28,10,36,77 after versions=0,max_versions=0 pw 6.45 02:12:46
+OK p2 fb1 oltp_insert 4 tps 884.99 p95 6.55 ign 0 fatal 0 rc 0 lat 340 gc 147,151,280,383,77,162 after versions=0,max_versions=0 pw 5.78 02:13:32
+OK p2 fb1 oltp_insert 16 tps 918.64 p95 31.94 ign 0 fatal 0 rc 0 lat 346 gc 362,305,247,1607,1630,1528 after versions=0,max_versions=0 pw 5.45 02:14:18
+OK p2 fb1 oltp_insert 64 tps 959.05 p95 81.48 ign 0 fatal 0 rc 0 lat 425 gc 2352,1133,6406,5264,4094,3259 after versions=0,max_versions=0 pw 5.40 02:15:07
+OK p3 my2 oltp_update_index 16 tps 44853.06 p95 0.81 ign 0 fatal 0 rc 0 lat 433 gc 5467,1726,10843,47617,88209,122903 after history_len=77398 pw - 02:15:55
+OK p3 pg1 oltp_insert 1 tps 2452.27 p95 0.65 ign 0 fatal 0 rc 0 lat 352 gc 0,0,0,0,0,0 after dead_tup=0 pw - 02:16:44
+OK p3 pg1 oltp_insert 16 tps 21252.39 p95 1.23 ign 0 fatal 0 rc 0 lat 353 gc 0,0,0,16,16,16 after dead_tup=0 pw - 02:17:28
+OK p3 pg1 oltp_insert 4 tps 5653.31 p95 1.21 ign 0 fatal 0 rc 0 lat 348 gc 0,0,0,0,0,0 after dead_tup=0 pw - 02:18:13
+OK p3 pg1 oltp_read_write 1 tps 664.92 p95 1.73 ign 0 fatal 0 rc 0 lat 355 gc 0,0,0,0,0,0 after dead_tup=18650 pw - 02:18:57
+OK p3 pg1 oltp_read_write 4 tps 398.79 p95 82.96 ign 0 fatal 0 rc 0 lat 437 gc 0,3,1,0,0,0 after dead_tup=20111 pw - 02:19:42
+OK p3 pg1 oltp_update_index 4 tps 5218.70 p95 1.23 ign 0 fatal 0 rc 0 lat 356 gc 2,0,0,0,0,0 after dead_tup=52957 pw - 02:22:33
+OK p3 pg1 oltp_update_index 64 tps 26177.44 p95 4.03 ign 0 fatal 0 rc 0 lat 344 gc 0,78,0,0,84,103 after dead_tup=262733 pw - 02:23:17
+OK p3 fb1 oltp_update_index 1 tps 422.43 p95 4.49 ign 0 fatal 0 rc 0 lat 355 gc 14,49,95,13,44,65 after versions=0,max_versions=0 pw 7.23 02:24:03
+OK p3 fb1 oltp_update_index 16 tps 661.84 p95 54.83 ign 0 fatal 0 rc 0 lat 345 gc 978,1368,1622,1528,1704,1619 after versions=515,max_versions=1 pw 6.65 02:24:51
+OK p3 fb2 oltp_delete 1 tps 11662.95 p95 0.08 ign 0 fatal 0 rc 0 lat 353 gc 80,50,19,85,45,65 after versions=101823,max_versions=1 pw 3.16 02:25:40
+OK p3 fb2 oltp_insert 4 tps 24719.92 p95 0.20 ign 0 fatal 0 rc 0 lat 344 gc 366,341,356,391,295,310 after versions=0,max_versions=0 pw 5.42 02:26:25
+OK p3 fb2 oltp_update_index 1 tps 10641.51 p95 0.12 ign 0 fatal 0 rc 0 lat 359 gc 49,38,20,100,76,35 after versions=0,max_versions=0 pw 7.09 02:27:11
+OK p3 pg2 oltp_update_index 1 tps 17951.24 p95 0.08 ign 0 fatal 0 rc 0 lat 358 gc 0,2,0,2,0,1 after dead_tup=180367 pw - 02:27:58
+OK p3 pg2 oltp_update_index 64 tps 64910.10 p95 3.89 ign 0 fatal 0 rc 0 lat 352 gc 494,27660,332805,214914,252,634 after dead_tup=614696 pw - 02:28:43
+OK p3 pg2 oltp_update_non_index 16 tps 86362.10 p95 0.27 ign 0 fatal 0 rc 0 lat 343 gc 34,34,17,7,39,54 after dead_tup=84826 pw - 02:29:27
+OK p3 my1 oltp_read_only 4 tps 3001.56 p95 1.50 ign 0 fatal 0 rc 0 lat 372 gc - after - pw - 02:30:18
+OK p3 my1 oltp_read_write 1 tps 512.85 p95 2.39 ign 0 fatal 0 rc 0 lat 347 gc 325,394,420,419,470,476 after history_len=366 pw - 02:31:06
+OK p3 my1 oltp_read_write 4 tps 1722.16 p95 2.81 ign 0 fatal 0 rc 0 lat 371 gc 170,215,162,283,244,271 after history_len=31 pw - 02:31:58
+OK p3 my1 oltp_update_index 1 tps 1814.67 p95 0.78 ign 0 fatal 0 rc 0 lat 423 gc 212,224,314,309,355,465 after history_len=150 pw - 02:32:44
+OK p3 my1 oltp_update_index 16 tps 14797.08 p95 2.03 ign 0 fatal 0 rc 0 lat 357 gc 9727,8888,6923,10971,11003,10525 after history_len=9004 pw - 02:33:28
+OK p3 my1 oltp_update_index 4 tps 3998.31 p95 1.39 ign 0 fatal 0 rc 0 lat 351 gc 1863,2374,59,646,208,367 after history_len=0 pw - 02:34:13
+OK p3 my1 oltp_update_non_index 64 tps 50617.51 p95 1.70 ign 0 fatal 0 rc 0 lat 436 gc 38459,38170,39751,42090,33952,31088 after history_len=12340 pw - 02:34:59
+OK p3 fb2z oltp_update_non_index 1 tps 10468.37 p95 0.10 ign 0 fatal 0 rc 0 lat 462 gc 57,36,92,60,17,44 after versions=0,max_versions=0 pw 5.13 02:35:48
+OK p4 pg1 oltp_read_write 4 tps 286.62 p95 92.42 ign 0 fatal 0 rc 0 lat 358 gc 1,3,0,3,0,0 after dead_tup=9105 pw - 02:43:11
+OK p5 pg1 oltp_read_write 4 tps 2237.57 p95 2.26 ign 0 fatal 0 rc 0 lat 338 gc 3,1,1,2,0,2 after dead_tup=54322 pw - 02:44:00
+OK p6 pg1 oltp_read_write 4 tps 2227.61 p95 2.30 ign 0 fatal 0 rc 0 lat 346 gc 2,2,1,2,0,3 after dead_tup=53793 pw - 02:44:44
+OK p7 pg1 oltp_read_write 4 tps 2129.33 p95 2.61 ign 0 fatal 0 rc 0 lat 358 gc 0,1,2,2,2,1 after dead_tup=52433 pw - 02:45:28
+OK p4 pg1 oltp_read_write 1 tps 697.13 p95 1.79 ign 0 fatal 0 rc 0 lat 346 gc 0,0,0,1,0,0 after dead_tup=19308 pw - 02:46:13
+OK p4 pg1 oltp_update_index 64 tps 20354.61 p95 5.18 ign 0 fatal 0 rc 0 lat 344 gc 0,0,0,0,0,112 after dead_tup=218275 pw - 02:46:57
+OK p5 pg1 oltp_read_write 1 tps 665.39 p95 1.76 ign 0 fatal 0 rc 0 lat 421 gc 0,0,0,0,0,0 after dead_tup=18244 pw - 02:47:41
+OK p5 pg1 oltp_update_index 64 tps 18788.73 p95 17.01 ign 0 fatal 0 rc 0 lat 449 gc 0,154,0,0,86,84 after dead_tup=187494 pw - 02:48:26
+
+=== Settings
+2026-12-10 20:50:05 [p0 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 20:50:39 [p0 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 20:51:03 [p0 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 20:51:28 [p0 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 20:51:54 [p0 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 20:52:21 [p0 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 20:52:46 [p0 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 20:53:12 [p0 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 20:53:38 [p0 fb2z] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=0 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 20:58:52 [restored] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=96M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 20:58:52 [restored] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 20:59:51 [p9 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:00:32 [restored] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=96M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 21:00:32 [restored] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 21:00:44 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:05:45 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:06:30 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:07:18 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:08:03 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:08:50 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:09:37 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:10:29 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:12:14 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:13:32 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:14:18 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:15:13 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:15:59 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:16:44 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:17:29 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:18:15 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:19:01 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:19:47 [p1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:20:35 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:25:26 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:26:11 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:26:57 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:27:42 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:28:27 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:29:12 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:29:58 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:30:43 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:31:28 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:32:13 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:32:59 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:33:44 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:34:31 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:35:16 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:36:02 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:37:26 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:38:33 [p1 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:39:19 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:44:10 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:44:55 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:45:40 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:46:25 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:47:10 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:47:55 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:48:40 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:49:25 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:50:10 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:50:56 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:51:41 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:52:26 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:53:11 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:53:56 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:54:41 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:55:26 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:56:11 [p1 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 21:57:00 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:02:13 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:02:58 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:03:43 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:04:28 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:05:16 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:06:03 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:06:48 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:07:34 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:08:21 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:09:32 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:10:19 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:11:07 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:12:06 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:15:08 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:15:52 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:16:37 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:17:21 [p1 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:18:08 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:22:59 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:23:43 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:24:27 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:25:11 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:25:56 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:26:40 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:27:24 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:28:08 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:28:53 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:29:38 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:30:34 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:31:20 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:32:06 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:32:53 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:33:39 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:34:24 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:35:09 [p1 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:35:56 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:40:46 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:41:30 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:42:15 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:42:59 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:43:43 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:44:27 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:45:13 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:45:58 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:46:42 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:47:28 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:48:15 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:48:59 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:49:43 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:50:28 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:51:12 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:51:57 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:52:41 [p1 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-10 22:53:28 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 22:58:17 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 22:59:02 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 22:59:46 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:00:31 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:01:15 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:02:01 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:02:56 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:03:41 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:04:25 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:05:10 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:05:56 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:06:41 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:10:57 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:11:41 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:12:26 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:13:10 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:13:55 [p1 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-10 23:14:43 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:19:32 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:20:16 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:21:01 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:21:46 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:22:30 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:23:15 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:24:01 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:24:46 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:25:31 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:26:16 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:27:13 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:27:58 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:28:43 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:29:35 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:30:31 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:31:17 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:32:03 [p1 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:32:51 [p1 fb2z] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=0 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 23:33:36 [p1 fb2z] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=0 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 23:34:22 [p1 fb2z] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=0 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 23:35:08 [p1 fb2z] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=0 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 23:35:56 [p2 fb2z] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=0 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 23:36:41 [p2 fb2z] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=0 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 23:37:33 [p2 fb2z] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=0 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 23:38:20 [p2 fb2z] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=0 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-10 23:39:07 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:43:57 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:44:41 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:45:26 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:46:11 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:46:57 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:47:42 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:48:37 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:50:01 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:52:01 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:52:46 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:53:32 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:54:17 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:55:03 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:56:09 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:56:54 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:57:39 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:58:24 [p2 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-10 23:59:12 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:05:36 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:07:27 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:08:22 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:09:06 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:09:51 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:10:35 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:11:30 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:12:15 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:13:01 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:13:45 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:14:30 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:15:16 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:16:00 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:16:45 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:17:30 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:18:15 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:19:00 [p2 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 00:19:50 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:24:45 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:25:29 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:26:13 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:27:08 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:28:05 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:29:07 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:29:59 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:30:43 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:31:26 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:32:11 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:32:56 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:33:40 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:34:24 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:35:09 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:35:53 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:36:37 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:37:21 [p2 my0] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=0, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:38:08 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:42:58 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:43:42 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:44:26 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:45:11 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:45:55 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:46:40 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:47:25 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:48:09 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:48:56 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:49:42 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:50:27 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:51:14 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:52:00 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:52:45 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:53:31 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:54:16 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:55:01 [p2 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 00:55:47 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:01:36 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:02:20 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:03:14 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:06:47 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:07:31 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:08:15 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:09:00 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:09:44 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:10:28 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:11:13 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:11:59 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:12:45 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:13:30 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:14:15 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:15:01 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:15:46 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:16:31 [p2 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 01:17:20 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:22:12 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:22:58 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:23:43 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:24:28 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:25:24 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:26:09 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:26:55 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:27:40 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:28:25 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:29:11 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:29:56 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:30:41 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:31:26 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:32:12 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:32:57 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:34:43 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:36:09 [p2 fb3] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:38:00 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:43:52 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:44:37 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:45:22 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:46:08 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:46:53 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:47:38 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:48:25 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:49:21 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:50:08 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:50:53 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:51:39 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:52:25 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:53:11 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:53:57 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:54:42 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:55:28 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:56:13 [p2 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 01:57:00 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:01:51 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:02:37 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:03:23 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:04:08 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:04:54 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:05:42 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:06:33 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:07:19 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:08:05 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:08:53 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:09:48 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:10:33 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:11:18 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:12:05 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:12:51 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:13:37 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:14:23 [p2 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:15:14 [p3 my2] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=2, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 02:16:03 [p3 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:16:47 [p3 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:17:31 [p3 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:18:15 [p3 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:19:01 [p3 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:20:09 [p3 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:22:36 [p3 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:23:23 [p3 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:24:09 [p3 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:24:59 [p3 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:25:45 [p3 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:26:30 [p3 fb2] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:27:16 [p3 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-11 02:28:01 [p3 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-11 02:28:46 [p3 pg2] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=off, wal_level=replica
+2026-12-11 02:29:38 [p3 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 02:31:17 [p3 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 02:32:03 [p3 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 02:32:48 [p3 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 02:33:32 [p3 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 02:34:18 [p3 my1] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=1024M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 02:35:07 [p3 fb2z] Firebird x: 5.0.4 forced_writes=0 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=0 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02100002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:37:25 [restored] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=96M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 02:37:25 [restored] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:41:36 [p4 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:43:18 [p5 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:44:03 [p6 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:44:47 [p7 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:45:31 [p4 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:46:15 [p4 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:47:00 [p5 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:47:45 [p5 pg1] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:48:34 [pro1 fb1] Firebird x: 5.0.4 forced_writes=1 page_buffers=102400 page_size=16384 ;x: MaxUnflushedWrites=-1 ;x: MaxUnflushedWriteTime=-1 ;x: ServerMode=Super ;x: UseFileSystemCache=true ; fd flags 02110002, (O_DIRECT=040000 O_DSYNC=010000)
+2026-12-11 02:52:43 [restored] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=96M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 02:52:43 [restored] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+2026-12-11 02:56:31 [restored] MariaDB 11.8.6-MariaDB-0+deb13u1 from Debian: innodb_flush_log_at_trx_commit=1, innodb_buffer_pool_size=1600M, innodb_flush_method=O_DIRECT, innodb_log_file_size=96M, innodb_doublewrite=ON, log_bin=OFF, sync_binlog=0
+2026-12-11 02:56:31 [restored] PostgreSQL checkpoint_timeout=5min, fsync=on, full_page_writes=on, max_wal_size=1GB, server_version=17.11 (Debian 17.11-0+deb13u1), shared_buffers=1600MB, synchronous_commit=on, wal_level=replica
+
+=== script lib4.sh
+# Three durability modes, all tests of the main document (2026-12-11), container sysbench-nvme on cc2.
+# Firebird 5.0.4.1812 (the installed release), own copy of the server on port 3070, UseFileSystemCache = true.
+. /root/cmp3/lib3.sh
+NS=/root/cmp4; R=$NS/runs.txt
+BUILD=/opt/firebird; FD=/opt/fb-cmp4; FL=/tmp/fb-cmp4-lock; FDB=/var/lib/fbdata/cmp4/sb.fdb
+TESTS="oltp_point_select oltp_read_only oltp_read_write oltp_update_non_index oltp_update_index oltp_delete oltp_insert"
+THREADS="1 4 16"
+RUNTIME=30; WARMUP=10
+FB_ARGS="$FB_ARGS --firebird-autocommit=server --firebird-stats=on"
+FBFS=$FDB
+GSTAT="env FIREBIRD=$FD FIREBIRD_LOCK=$FL $FD/bin/gstat"
+CONFS="fb1 fb2 fb3 my1 my2 my0 pg1 pg2 fb2z"
+FWMODE=sync; NEED=1
+
+fbsql() { fsql; }                       # gc_sample and gc_after of the November lib use the own server
+# finst MaxUnflushedWriteTime
+finst4() {
+  fstop; rm -rf $FD $(dirname $FDB); cp -a $BUILD $FD; mkdir -p $(dirname $FDB)
+  { echo "DefaultDbCachePages = 100K"; echo "WireCrypt = Disabled"; echo "WireCompression = false"
+    echo "ServerMode = Super"; echo "RemoteServicePort = $FP"; echo "UseFileSystemCache = true"
+    echo "MaxUnflushedWriteTime = $1"; } > $FD/firebird.conf
+  printf 'security.db = $(dir_secDb)/security5.fdb\n{\n\tRemoteAccess = false\n\tDefaultDbCachePages = 256\n}\nsb = %s\n' $FDB > $FD/databases.conf
+  : > $FD/firebird.log
+}
+frestore() {
+  local i; fstop
+  cp --sparse=never $FBGOLD $FDB && sync $FDB || return 1
+  fstart || return 1
+  FIREBIRD=$FD $FD/bin/gfix -user SYSDBA -password "$FBPASS" -write $FWMODE "127.0.0.1/$FP:sb" || return 1
+  echo "ALTER DATABASE SET LINGER TO 3600; COMMIT;" | fsql
+  { for i in 1 2 3 4; do echo "select count(*) from sbtest$i; select count(*) from sbtest$i where id > 0; select count(*) from sbtest$i where k > 0;"; done; } | fsql > /dev/null
+}
+fsettings() {
+  local s
+  s=$(printf '%s\n' "select 'x: ' || rdb\$get_context('SYSTEM','ENGINE_VERSION') || ' forced_writes=' || mon\$forced_writes || ' page_buffers=' || mon\$page_buffers || ' page_size=' || mon\$page_size from mon\$database;" \
+   "select 'x: ' || trim(rdb\$config_name) || '=' || trim(coalesce(rdb\$config_value,'null')) from rdb\$config where rdb\$config_name in ('UseFileSystemCache','ServerMode','MaxUnflushedWrites','MaxUnflushedWriteTime');" | fsql 2>&1 | grep 'x:' | tr -s ' ' | tr '\n' ';')
+  echo "$(date '+%F %T') [$1] Firebird $s fd flags $(fflags) (O_DIRECT=040000 O_DSYNC=010000)" | tee -a $NS/settings.txt >> $NS/progress.log
+}
+conf() {
+  NEED=1
+  case $1 in
+    fb1) only3 fb; finst4 -1; FWMODE=sync;;                          # Forced Writes ON
+    fb2) only3 fb; finst4 1; FWMODE=async;;                          # Forced Writes OFF, flush at a commit when > 1 s passed
+    fb2z) only3 fb; finst4 0; FWMODE=async;;                         # check: > 0 s passed
+    fb3) only3 fb; finst4 -1; FWMODE=async;;                         # Forced Writes OFF, no flush
+    my1|my2|my0) { cat $NS/99-bench.cnf.saved; echo "innodb_flush_log_at_trx_commit = ${1#my}"; echo "innodb_log_file_size = 1G"; } > $MYCNF; only3 my;;
+    pg1) { cat $NS/bench.conf.saved; echo "synchronous_commit = on"; } > $PGCNF; only3 pg;;
+    pg2) { cat $NS/bench.conf.saved; echo "synchronous_commit = off"; } > $PGCNF; only3 pg;;
+  esac
+}
+# cases LABEL : "test threads" lines
+cases() {
+  local t th
+  if [ $1 = fb2z ]; then printf '%s\n' "oltp_update_non_index 1" "oltp_update_non_index 16" "oltp_insert 1" "oltp_insert 16"; return; fi
+  for t in $TESTS; do for th in $THREADS; do echo "$t $th"; done
+    case $t in oltp_update_non_index|oltp_update_index|oltp_insert) echo "$t 64";; esac; done
+}
+# mean latency of 200 synchronous 16 KB writes, us. The disk is slow for some time after large writes.
+probe() { local a b; a=$(date +%s%N); dd if=/dev/zero of=/var/lib/fbdata/cmp4.probe bs=16k count=200 oflag=dsync conv=notrunc 2>/dev/null; b=$(date +%s%N); echo $(( (b-a)/200000 )); }
+gate() { local i; sync; for i in $(seq 20); do LAT=$(probe); [ $LAT -lt ${LATMAX:-500} ] && return 0; sleep 10; done; log "gate: disk still slow, $LAT us"; }
+# case4 PASS LABEL TEST THREADS
+case4() {
+  local p=$1 l=$2 t=$3 th=$4 e=${2:0:2} w=1 args rest=0 f rc tps p95 ign fat psi pid samples="" gc="" pw s
+  grep -q "^OK p$p $l $t $th " $R 2>/dev/null && return 0
+  case $t in oltp_point_select|oltp_read_only) w=0;; esac
+  idle
+  if [ $w = 1 ] || [ $NEED = 1 ]; then
+    case $e in fb) frestore;; my) my_restore3;; pg) pg_restore3;; esac > $NS/restore.out 2>&1; rest=$?
+    [ $NEED = 1 ] && case $e in fb) fsettings "p$p $l";; *) settings $e "p$p $l";; esac
+  fi
+  [ $rest = 0 ] || { log "RESTORE FAILED p$p $l $t $th: $(tail -2 $NS/restore.out | tr '\n' ' ')"; return 1; }
+  NEED=$w
+  case $e in fb) args=$FB_ARGS;; my) args=$MY_ARGS; pin_servers my;; pg) args=$PG_ARGS; pin_servers pg;; esac
+  gate
+  psi=$(awk '/some/{print $2}' /proc/pressure/io)
+  f=$NS/raw/p${p}_${l}_${t}_${th}.txt
+  echo "# $(date '+%F %T') pass $p $l $t $th load $(cat /proc/loadavg) io $psi sync16k ${LAT}us" > $f
+  (cd $LUA && exec timeout 300 taskset -c $CLI_CPUS $SB $t.lua $args $DATA --threads=$th --time=$RUNTIME --warmup-time=$WARMUP --percentile=95 run) >> $f 2>&1 & pid=$!
+  if [ $w = 1 ]; then sleep $WARMUP; while kill -0 $pid 2>/dev/null; do s=$(gc_sample $e); samples="$samples${samples:+,}${s:-?}"; sleep 5; done; fi
+  wait $pid; rc=$?
+  [ $w = 1 ] && gc=$(gc_after $e | tr ' ' ',')
+  tps=$(sed -n 's/.*transactions: *[0-9]* *(\([0-9.]*\) per sec.*/\1/p' $f)
+  p95=$(sed -n 's/.*95th percentile: *\([0-9.]*\).*/\1/p' $f)
+  ign=$(sed -n 's/.*ignored errors: *\([0-9]*\).*/\1/p' $f); fat=$(grep -c FATAL $f)
+  pw=$(sed -n 's/.*page writes \([0-9.]*\) .*/\1/p' $f)
+  [ $rc = 0 ] && [ -n "$tps" ] && [ $fat = 0 ] && s=OK || s=BAD
+  echo "$s p$p $l $t $th tps ${tps:-0} p95 ${p95:-0} ign ${ign:-?} fatal $fat rc $rc lat $LAT gc ${samples:--} after ${gc:--} pw ${pw:--} $(date +%T)" | tee -a $R >> $NS/progress.log
+}
+
+=== script main4.sh
+#!/bin/bash
+# 2 passes (the second in reverse order), then pass 3 where the passes differ by more than 10 % or a run is BAD.
+. /root/cmp4/lib4.sh
+trap /root/cmp4/restore4.sh EXIT
+T0=$(date +%s); log "main4 start"
+block() { conf $2; while read -r t th <&3; do case4 $1 $2 $t $th; done 3< <(cases $2); log "pass $1 $2 done secs=$(( $(date +%s) - T0 ))"; }
+for l in fb1 fb2 fb3 my1 my2 my0 pg1 pg2 fb2z; do block 1 $l; done
+for l in fb2z pg2 pg1 my0 my2 my1 fb3 fb2 fb1; do block 2 $l; done
+awk '{k=$3" "$4" "$5} $1=="OK"{v[k]=v[k]" "$7} {seen[k]=1} END{for(k in seen){n=split(v[k],a," "); if(n<2||(a[1]>a[2]?a[1]/a[2]:a[2]/a[1])>1.10) print k}}' $R | sort > $NS/pass3.txt
+log "pass 3 cases: $(wc -l < $NS/pass3.txt)"
+for l in my2 fb3 pg1 fb1 my0 fb2 pg2 my1 fb2z; do
+  grep -q "^$l " $NS/pass3.txt || continue
+  conf $l; while read -r x t th <&3; do [ $x = $l ] && case4 3 $l $t $th; done 3< $NS/pass3.txt
+done
+# flushes per second in MariaDB, all files and the redo log
+for l in my1 my2 my0; do conf $l; my_restore3 > /dev/null 2>&1; pin_servers my
+  (cd $LUA && taskset -c $CLI_CPUS $SB oltp_update_non_index.lua $MY_ARGS $DATA --threads=16 --time=20 run > $NS/raw/rate_$l.txt 2>&1) & j=$!
+  q="select group_concat(variable_name, '=', variable_value) from information_schema.global_status where variable_name in ('Innodb_data_fsyncs','Innodb_log_writes','Innodb_os_log_fsyncs','Com_update')"
+  sleep 5; echo "$l a $(mariadb -N -e "$q")" >> $NS/rate_my.txt; sleep 12; echo "$l b $(mariadb -N -e "$q")" >> $NS/rate_my.txt; wait $j
+done
+log "main4 done secs=$(( $(date +%s) - T0 ))"; touch $NS/MAIN_DONE
+
+=== script extra4.sh
+#!/bin/bash
+# Extra passes for the unstable synchronous PostgreSQL cases; Firebird read_only with a read only transaction (Forced Writes ON).
+. /root/cmp4/lib4.sh
+trap /root/cmp4/restore4.sh EXIT
+conf pg1
+for p in 4 5 6 7; do case4 $p pg1 oltp_read_write 4; done
+for p in 4 5; do case4 $p pg1 oltp_read_write 1; case4 $p pg1 oltp_update_index 64; done
+R=$NS/runs_ro.txt; conf fb1; FB_ARGS="$FB_ARGS --firebird-begin-tpb=snapshot-ro"
+for p in 1 2; do for th in 1 4 16; do case4 ro$p fb1 oltp_read_only $th; done; done
+touch $NS/EXTRA_DONE
+
+=== script restore4.sh
+#!/bin/bash
+. /root/cmp4/lib4.sh
+fstop; rm -rf $FD $(dirname $FDB) $FL /var/lib/fbdata/cmp4.probe
+cp $NS/99-bench.cnf.saved $MYCNF; cp $NS/bench.conf.saved $PGCNF
+systemctl restart mariadb postgresql@17-main; systemctl start firebird; sleep 5
+settings my restored; settings pg restored
+log "restored: firebird $(systemctl is-active firebird) mariadb $(systemctl is-active mariadb) pg $(systemctl is-active postgresql@17-main)"
+
+=== script setup4.sh
+#!/bin/bash
+mkdir -p /root/cmp4/raw; cd /root/cmp4
+cp -n /root/cmp3/99-bench.cnf.saved /root/cmp3/bench.conf.saved .
+cmp 99-bench.cnf.saved /etc/mysql/mariadb.conf.d/99-bench.cnf && cmp bench.conf.saved /etc/postgresql/17/main/conf.d/bench.conf && echo confs-ok
+systemctl is-active firebird mariadb postgresql@17-main | tee services.before
+
+=== script pilot4.sh
+#!/bin/bash
+# Short runs: settings of every configuration and the number of disk flushes per second. Not for publication.
+. /root/cmp4/lib4.sh
+R=$NS/pilot.txt; RUNTIME=14; WARMUP=3; trap /root/cmp4/restore4.sh EXIT
+gcc -shared -fPIC -O2 -o $NS/fsynclog.so $NS/fsynclog.c -ldl || exit 1
+for l in $CONFS; do conf $l; case4 0 $l oltp_update_non_index 16; done
+eval "$(declare -f fstart | sed 's/FIREBIRD=\$FD FIREBIRD_LOCK/LD_PRELOAD=$PRE FSYNC_LOG=$FLOG FIREBIRD=$FD FIREBIRD_LOCK/')"
+PRE=$NS/fsynclog.so
+for l in $CONFS; do conf $l; e=${l:0:2}; FLOG=$NS/raw/fsync_$l.txt
+  case $e in fb) frestore; args=$FB_ARGS;; my) my_restore3; args=$MY_ARGS; pin_servers my;; pg) pg_restore3; args=$PG_ARGS;; esac > /dev/null 2>&1
+  [ $e = fb ] && { pmap $(fpid) | grep -q fsynclog || echo "$l: no preload" >> $NS/rate.txt; : > $FLOG; }
+  (cd $LUA && taskset -c $CLI_CPUS $SB oltp_update_non_index.lua $args $DATA --threads=16 --time=20 run > $NS/raw/rate_$l.txt 2>&1) & j=$!
+  sleep 5
+  cnt() { case $e in fb) wc -l < $FLOG;; my) mariadb -N -e "show global status like 'Innodb_os_log_fsyncs'" | cut -f2;; pg) psql_ -c "select wal_sync from pg_stat_wal";; esac; }
+  a=$(cnt); sleep 12; b=$(cnt); wait $j
+  echo "$l flushes in 12 s: $((b-a)) tps $(sed -n 's/.*transactions: *[0-9]* *(\([0-9.]*\) per sec.*/\1/p' $NS/raw/rate_$l.txt)" >> $NS/rate.txt
+done
+touch $NS/PILOT_DONE
+
+=== script tls4.sh
+#!/bin/bash
+# PostgreSQL point_select with and without TLS (the November run used the default sslmode=prefer and ssl=on)
+. /root/cmp4/lib4.sh
+trap /root/cmp4/restore4.sh EXIT
+conf pg2; pg_restore3 > /dev/null 2>&1; pin_servers pg
+: > $NS/tls.txt
+for p in 1 2; do for m in disable prefer; do for th in 1 16; do
+  a=${PG_ARGS/sslmode=disable/sslmode=$m}; pin_servers pg
+  (cd $LUA && taskset -c $CLI_CPUS $SB oltp_point_select.lua $a $DATA --threads=$th --time=20 --warmup-time=5 run > $NS/raw/tls_${m}_$th.txt 2>&1) &
+  sleep 8; s=$(psql_ -c "select string_agg(distinct coalesce(s.version,'none'), ',') from pg_stat_ssl s join pg_stat_activity a using(pid) where a.datname='sbns' and a.client_addr is not null"); wait $!
+  echo "$m $th $(sed -n 's/.*transactions: *[0-9]* *(\([0-9.]*\) per sec.*/\1/p' $NS/raw/tls_${m}_$th.txt) $s" >> $NS/tls.txt
+done; done; done
+
+=== script fsynclog.c
+// Pilot only: log each fsync/fdatasync of the server: time, name, duration in us.
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
+static int lg = -1;
+static double now(void){ struct timespec t; clock_gettime(CLOCK_REALTIME,&t); return t.tv_sec+t.tv_nsec/1e9; }
+static int call(const char* n, int fd){
+	int (*real)(int) = (int(*)(int)) dlsym(RTLD_NEXT, n);
+	double a = now(); int r = real(fd); double b = now();
+	if (lg < 0) lg = open(getenv("FSYNC_LOG"), O_WRONLY|O_CREAT|O_APPEND, 0644);
+	dprintf(lg, "%.3f %s %.0f\n", a, n, (b-a)*1e6); return r; }
+int fsync(int fd){ return call("fsync", fd); }
+int fdatasync(int fd){ return call("fdatasync", fd); }
+
+=== script lib3.sh (base of lib4.sh; it loads lib.sh, see results/2026-11-04/nosync_3dbms_cc2.txt)
+# Synchronous commit, three DBMS on one day (2026-12-10), container sysbench-nvme on cc2.
+# Firebird Forced Writes ON, MariaDB innodb_flush_log_at_trx_commit=1, PostgreSQL synchronous_commit=on.
+# Reuses the functions of the November run (/root/nosync/lib.sh) for MariaDB and PostgreSQL.
+. /root/nosync/lib.sh
+NS=/root/cmp3
+R=$NS/runs.txt
+export LUA_PATH=
+unset LUA_PATH
+BUILD=/root/e1/hq/build-s3            # 5.0.5 branch + deferred TIP/header write + shared flush
+FD=/opt/fb-cmp3; FP=3070; FL=/tmp/fb-cmp3-lock
+FDB=/var/lib/fbdata/cmp3/sb.fdb
+TESTS="oltp_update_non_index oltp_update_index oltp_insert oltp_write_only"
+THREADS="1 16 64"
+RUNTIME=30; WARMUP=10
+FB_AC=${FB_AC:-client}
+FB_ARGS="--db-driver=firebird --firebird-db=127.0.0.1/$FP:sb --firebird-user=SYSDBA --firebird-password=$FBPASS --firebird-client=/opt/firebird/lib/libfbclient.so"
+PG_ARGS="$PG_ARGS --pgsql-sslmode=disable"
+
+fpid() { pgrep -f "^$FD/bin/firebird" | head -1; }
+fsql() { FIREBIRD=$FD $FD/bin/isql -q -user SYSDBA -password "$FBPASS" "127.0.0.1/$FP:sb"; }
+fstop() { local p=$(fpid) i; [ -z "$p" ] && return 0; kill $p; for i in $(seq 150); do kill -0 $p 2>/dev/null || return 0; sleep 0.2; done; kill -9 $p; }
+fstart() { local i; mkdir -p $FL
+  FIREBIRD=$FD FIREBIRD_LOCK=$FL setsid taskset -c $SRV_CPUS $FD/bin/firebird > $NS/srv.out 2>&1 < /dev/null &
+  for i in $(seq 100); do ss -ltn | grep -q ":$FP " && return 0; sleep 0.2; done; log "fstart: no listener"; return 1; }
+# finst GC GF FSCACHE : own server, own port, own database
+finst() {
+  fstop; rm -rf $FD; cp -a $BUILD $FD; mkdir -p $(dirname $FDB)
+  { echo "DefaultDbCachePages = 100K"; echo "WireCrypt = Disabled"; echo "WireCompression = false"
+    echo "ServerMode = Super"; echo "RemoteServicePort = $FP"; echo "GroupCommit = $1"; echo "GroupFlush = $2"
+    [ $3 = true ] && echo "UseFileSystemCache = true"; } > $FD/firebird.conf
+  printf 'security.db = $(dir_secDb)/security5.fdb\n{\n\tRemoteAccess = false\n\tDefaultDbCachePages = 256\n}\nsb = %s\n' $FDB > $FD/databases.conf
+  : > $FD/firebird.log
+  if ! echo "select 1 from sec\$users where sec\$user_name = 'SYSDBA';" | FIREBIRD=$FD FIREBIRD_LOCK=$FL $FD/bin/isql -q -user SYSDBA $FD/security5.fdb 2>/dev/null | grep -q 1; then
+    echo "create user SYSDBA password '$FBPASS'; commit;" | FIREBIRD=$FD FIREBIRD_LOCK=$FL $FD/bin/isql -q -user SYSDBA $FD/security5.fdb
+  fi
+}
+frestore() {
+  local i; fstop
+  cp --sparse=never $FBGOLD $FDB && sync $FDB || return 1
+  fstart || return 1
+  FIREBIRD=$FD $FD/bin/gfix -user SYSDBA -password "$FBPASS" -write sync "127.0.0.1/$FP:sb" || return 1
+  echo "ALTER DATABASE SET LINGER TO 3600; COMMIT;" | fsql
+  # all data pages and index pages into the page cache (same as my_preload)
+  { for i in 1 2 3 4; do echo "select count(*) from sbtest$i; select count(*) from sbtest$i where id > 0; select count(*) from sbtest$i where k > 0;"; done; } | fsql > /dev/null
+}
+fflags() { local p=$(fpid) fd; for fd in /proc/$p/fd/*; do [ "$(readlink $fd)" = $FDB ] && awk '/^flags/{print $2}' /proc/$p/fdinfo/${fd##*/}; done | sort -u | tr '\n' ','; }
+fsettings() {
+  local s
+  s=$(printf '%s\n' "select 'x: forced_writes=' || mon\$forced_writes || ' page_buffers=' || mon\$page_buffers || ' page_size=' || mon\$page_size from mon\$database;" \
+   "select 'x: ' || trim(rdb\$config_name) || '=' || trim(rdb\$config_value) from rdb\$config where rdb\$config_name in ('UseFileSystemCache','ServerMode','GroupCommit','GroupFlush');" | fsql 2>&1 | grep 'x:' | tr -s ' ' | tr '\n' ';')
+  echo "$(date '+%F %T') [$1] Firebird $s fd flags $(fflags) (O_DIRECT=040000 O_DSYNC=010000)" | tee -a $NS/settings.txt >> $NS/progress.log
+}
+my_restore3() { my_restore && sync $MYDATA/sbns/*; }
+pg_restore3() { local i; pg_restoredb || return 1
+  psql_ -d sbns -c "create extension if not exists pg_prewarm" || return 1
+  for i in 1 2 3 4; do psql_ -d sbns -c "select pg_prewarm('sbtest$i'), pg_prewarm('sbtest${i}_pkey'), pg_prewarm('k_$i')" > /dev/null || return 1; done; }
+idle() { local o; while o=$(other_load); [ -n "$o" ]; do log "waiting, other load: $(echo "$o" | head -2 | tr '\n' ' ')"; sleep 30; done; }
+
+only3() { # fb|my|pg
+  local x; for x in fb my pg; do [ $x = $1 ] || systemctl stop $(svc $x); done
+  fstop
+  if [ $1 = fb ]; then systemctl stop firebird; else only_engine $1; fi
+}
+# conf LABEL : switch the stand to this configuration
+conf() {
+  FB_AC=client
+  case $1 in
+    fb_srv_fs) only3 fb; finst true true true; FB_AC=server;;   # isc_tpb_autocommit: 1 round trip
+    fb_off_fs) only3 fb; finst false false true;;
+    fb_gcgf_fs) only3 fb; finst true true true;;
+    fb_gcgf_od) only3 fb; finst true true false;;
+    my1g) { cat $NS/99-bench.cnf.saved; echo "innodb_flush_log_at_trx_commit = 1"; echo "innodb_log_file_size = 1G"; } > $MYCNF; only3 my;;
+    my96) { cat $NS/99-bench.cnf.saved; echo "innodb_flush_log_at_trx_commit = 1"; } > $MYCNF; only3 my;;
+    pg) { cat $NS/bench.conf.saved; echo "synchronous_commit = on"; } > $PGCNF; only3 pg;;
+  esac
+}
+# case3 PASS LABEL TEST THREADS
+case3() {
+  local p=$1 l=$2 t=$3 th=$4 e args f rc tps p95 ign fat rest psi
+  grep -q "^OK p$p $l $t $th " $R 2>/dev/null && return 0
+  e=${l%%_*}; case $l in my*) e=my;; esac
+  idle
+  case $e in
+    fb) frestore > $NS/restore.out 2>&1; rest=$?; args="$FB_ARGS --firebird-autocommit=$FB_AC";;
+    my) my_restore3 > $NS/restore.out 2>&1; rest=$?; args=$MY_ARGS; pin_servers my;;
+    pg) pg_restore3 > $NS/restore.out 2>&1; rest=$?; args=$PG_ARGS; pin_servers pg;;
+  esac
+  [ $rest = 0 ] || { log "RESTORE FAILED p$p $l $t $th: $(tail -2 $NS/restore.out | tr '\n' ' ')"; return 1; }
+  [ $t:$th = oltp_update_non_index:1 ] && case $e in fb) fsettings "p$p $l";; *) settings $e "p$p $l";; esac
+  psi=$(awk '/some/{print $2}' /proc/pressure/io 2>/dev/null)
+  f=$NS/raw/p${p}_${l}_${t}_${th}.txt
+  echo "# $(date '+%F %T') $p $l $t $th load $(cat /proc/loadavg) io $psi ac=$FB_AC" > $f
+  (cd $LUA && taskset -c $CLI_CPUS $SB $t.lua $args $DATA --threads=$th --time=$RUNTIME --warmup-time=$WARMUP --percentile=95 run) >> $f 2>&1; rc=$?
+  tps=$(sed -n 's/.*transactions: *[0-9]* *(\([0-9.]*\) per sec.*/\1/p' $f)
+  p95=$(sed -n 's/.*95th percentile: *\([0-9.]*\).*/\1/p' $f)
+  ign=$(sed -n 's/.*ignored errors: *\([0-9]*\).*/\1/p' $f); fat=$(grep -c FATAL $f)
+  [ $rc = 0 ] && [ -n "$tps" ] && [ $fat = 0 ] && s=OK || s=BAD
+  echo "$s p$p $l $t $th tps ${tps:-0} p95 ${p95:-0} ign ${ign:-?} fatal $fat rc $rc psi $psi $(date +%T)" | tee -a $R >> $NS/progress.log
+}
