@@ -255,6 +255,12 @@ Lua DDL branch. The OLTP query templates are unchanged.
   per-statement autocommit added so transaction (and fsync) semantics match
   the other engines. Results in `BENCHMARK_RESULTS.md` and
   `BENCHMARK_FIREBIRD6_vs_MYSQL_PGSQL.md`.
+- **Write scaling past 2 threads.** On FB5, `oltp_update_*` and `oltp_delete`
+  stop growing after 2 to 4 threads (flagged by Dmitry Yemanov). The cause
+  is the disk, not the driver and not engine concurrency: each transaction
+  makes 4 to 8 synchronous page writes, and the device does a fixed number
+  of them per second. With Forced Writes OFF the same workloads grow 3.0 to
+  3.6 times from 1 to 4 threads. See `BENCHMARK_WRITE_SCALING.md`.
 
 ### Open
 
@@ -268,11 +274,6 @@ measurements, both worth reducing to a minimal reproducer before reporting:
 
 Since FB6 is a trunk build, some of this may be diagnostic overhead that
 won't survive to release.
-
-**Write scaling past 2 threads.** On FB5, `oltp_update_*` and `oltp_delete`
-grow from 1t to 2t and then flatten or regress, while MariaDB and PostgreSQL
-scale nearly linearly to 4t. Flagged by Dmitry Yemanov for follow-up; needs
-engine-side profiling to separate driver cost from engine concurrency limits.
 
 **Firebird architecture comparisons.** Classic vs SuperServer vs
 SuperClassic thread-scaling, 1 → 128 threads, on `oltp_read_only` and
