@@ -34,7 +34,12 @@ EXTRA_DIST = autogen.sh README.md ChangeLog \
              debian/dirs debian/docs debian/install debian/rules \
              debian/source/format \
              rpm/sysbench.spec \
-             scripts/buildpack.sh
+             scripts/buildpack.sh \
+             builds/msvc/sysbench.sln builds/msvc/sysbench.vcxproj \
+             builds/msvc/luajit.vcxproj builds/msvc/sysbench.props \
+             builds/msvc/config.h builds/msvc/prebuild.ps1 \
+             builds/msvc/build_luajit.cmd builds/msvc/smoke.ps1 \
+             src/win
 
 dist-hook:
 	$(MAKE) -C $(distdir)/third_party/cram clean

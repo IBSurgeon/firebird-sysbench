@@ -1,0 +1,172 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <ProjectGuid>{7B0E1E36-5F0B-4C4E-9A53-2D0C5D5B7A11}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <RootNamespace>sysbench</RootNamespace>
+    <ProjectName>sysbench</ProjectName>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <!-- v143 with Visual Studio 2022, v145 with Visual Studio 2026 -->
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'" Label="Configuration">
+    <UseDebugLibraries>true</UseDebugLibraries>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <Import Project="sysbench.props" />
+  <PropertyGroup>
+    <OutDir>$(SbBinDir)</OutDir>
+    <IntDir>$(SbObjDir)sysbench\</IntDir>
+    <TargetName>sysbench</TargetName>
+    <LinkIncremental>false</LinkIncremental>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <CompileAs>CompileAsC</CompileAs>
+      <LanguageStandard_C>stdc17</LanguageStandard_C>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <WarningLevel>Level3</WarningLevel>
+      <!-- 4244, 4267: integer narrowing, frequent in code written for LP64 -->
+      <DisableSpecificWarnings>4244;4267;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <SDLCheck>false</SDLCheck>
+      <ConformanceMode>true</ConformanceMode>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <PreprocessorDefinitions>HAVE_CONFIG_H;_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(WithFirebird)' == 'true'">USE_FIREBIRD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!--
+        The order is important: config.h of this directory, generated files,
+        then the POSIX and Concurrency Kit replacements of src\win\include.
+        The Concurrency Kit directory is only for the portable ck_ring.h.
+      -->
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory);$(SbGenDir);$(SbRoot)src\win\include;$(SbRoot)src;$(SbRoot)third_party\luajit\luajit\src;$(SbRoot)third_party\concurrency_kit\ck\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories Condition="'$(WithFirebird)' == 'true'">%(AdditionalIncludeDirectories);$(SbFirebirdDir)include;$(FirebirdInclude)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>$(SbLuaJitDir)src;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>lua51.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <!-- Functions that Lua scripts call through the LuaJIT FFI -->
+      <ModuleDefinitionFile>$(SbGenDir)sysbench.def</ModuleDefinitionFile>
+    </Link>
+    <PreBuildEvent>
+      <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(MSBuildThisFileDirectory)prebuild.ps1" -GenDir "$(SbGenDir.TrimEnd('\'))" -FbDir "$(SbFirebirdDir.TrimEnd('\'))" -FirebirdSrc "$(FirebirdSrc.TrimEnd('\'))"</Command>
+      <Message>Generating sources</Message>
+    </PreBuildEvent>
+    <PostBuildEvent>
+      <Command>xcopy /Y /D /I /Q "$(SbRoot)src\lua\*.lua" "$(OutDir)lua\" &gt;nul</Command>
+      <Message>Copying Lua scripts</Message>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)' == 'Debug'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)' == 'Release'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\src\db_driver.c" />
+    <ClCompile Include="..\..\src\sb_barrier.c" />
+    <ClCompile Include="..\..\src\sb_counter.c" />
+    <ClCompile Include="..\..\src\sb_histogram.c" />
+    <ClCompile Include="..\..\src\sb_logger.c" />
+    <ClCompile Include="..\..\src\sb_lua.c" />
+    <ClCompile Include="..\..\src\sb_options.c" />
+    <ClCompile Include="..\..\src\sb_rand.c" />
+    <ClCompile Include="..\..\src\sb_thread.c" />
+    <ClCompile Include="..\..\src\sb_timer.c" />
+    <ClCompile Include="..\..\src\sb_util.c" />
+    <ClCompile Include="..\..\src\sysbench.c" />
+    <ClCompile Include="..\..\src\tests\cpu\sb_cpu.c" />
+    <ClCompile Include="..\..\src\tests\fileio\crc32.c" />
+    <ClCompile Include="..\..\src\tests\fileio\sb_fileio.c" />
+    <ClCompile Include="..\..\src\tests\memory\sb_memory.c" />
+    <ClCompile Include="..\..\src\tests\mutex\sb_mutex.c" />
+    <ClCompile Include="..\..\src\tests\threads\sb_threads.c" />
+    <ClCompile Include="..\..\src\win\sb_win.c" />
+    <ClCompile Include="..\..\src\win\sb_win_io.c" />
+    <ClCompile Include="..\..\src\drivers\firebird\drv_firebird.c" Condition="'$(WithFirebird)' == 'true'" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="config.h" />
+    <ClInclude Include="..\..\src\db_driver.h" />
+    <ClInclude Include="..\..\src\sb_barrier.h" />
+    <ClInclude Include="..\..\src\sb_ck_pr.h" />
+    <ClInclude Include="..\..\src\sb_counter.h" />
+    <ClInclude Include="..\..\src\sb_histogram.h" />
+    <ClInclude Include="..\..\src\sb_list.h" />
+    <ClInclude Include="..\..\src\sb_logger.h" />
+    <ClInclude Include="..\..\src\sb_lua.h" />
+    <ClInclude Include="..\..\src\sb_options.h" />
+    <ClInclude Include="..\..\src\sb_rand.h" />
+    <ClInclude Include="..\..\src\sb_thread.h" />
+    <ClInclude Include="..\..\src\sb_timer.h" />
+    <ClInclude Include="..\..\src\sb_util.h" />
+    <ClInclude Include="..\..\src\sysbench.h" />
+    <ClInclude Include="..\..\src\xoroshiro128plus.h" />
+    <ClInclude Include="..\..\src\win\include\ck_cc.h" />
+    <ClInclude Include="..\..\src\win\include\ck_md.h" />
+    <ClInclude Include="..\..\src\win\include\ck_pr.h" />
+    <ClInclude Include="..\..\src\win\include\ck_spinlock.h" />
+    <ClInclude Include="..\..\src\win\include\dlfcn.h" />
+    <ClInclude Include="..\..\src\win\include\libgen.h" />
+    <ClInclude Include="..\..\src\win\include\pthread.h" />
+    <ClInclude Include="..\..\src\win\include\libaio.h" />
+    <ClInclude Include="..\..\src\win\include\sb_win.h" />
+    <ClInclude Include="..\..\src\win\include\sb_win_io.h" />
+    <ClInclude Include="..\..\src\win\include\sys\mman.h" />
+    <ClInclude Include="..\..\src\win\include\strings.h" />
+    <ClInclude Include="..\..\src\win\include\unistd.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="prebuild.ps1" />
+    <None Include="sysbench.props" />
+    <None Include="..\..\src\lua\internal\sysbench.lua" />
+    <None Include="..\..\src\lua\internal\sysbench.cmdline.lua" />
+    <None Include="..\..\src\lua\internal\sysbench.histogram.lua" />
+    <None Include="..\..\src\lua\internal\sysbench.rand.lua" />
+    <None Include="..\..\src\lua\internal\sysbench.sql.lua" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="luajit.vcxproj">
+      <Project>{3E4A2C58-8D61-4B7F-A2C9-6F1E0B9D4C22}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

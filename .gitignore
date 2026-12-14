@@ -89,3 +89,10 @@ stage
 /src/drivers/firebird/.deps/
 *~
 /benchmark_*.txt
+
+# MSVC build (builds/msvc/sysbench.sln)
+/builds/msvc/bin/
+/builds/msvc/obj/
+/builds/msvc/.vs/
+/builds/msvc/local.props
+/builds/msvc/*.vcxproj.user

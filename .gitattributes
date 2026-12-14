@@ -1,0 +1,4 @@
+# Windows build scripts need CRLF line ends in the working tree
+/builds/msvc/*.cmd text eol=crlf
+/builds/msvc/*.sln text eol=crlf
+/third_party/luajit/luajit/src/msvcbuild.bat text eol=crlf

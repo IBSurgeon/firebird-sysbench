@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Settings shared by the projects of sysbench.sln.
+
+  User options (set them as MSBuild properties with -p:Name=Value, as
+  environment variables, or in a local.props file next to this file):
+
+    FirebirdSrc      Firebird source tree, 5.0 or later. The build generates
+                     firebird\fb_c_api.h from it and enables the Firebird
+                     driver.
+    FirebirdInclude  Directory with ibase.h and firebird\fb_c_api.h, for
+                     example from a Linux installation of Firebird 5 or 6.
+                     Use it in place of FirebirdSrc.
+    WithFirebird     true or false. Default: true if FirebirdSrc or
+                     FirebirdInclude is set.
+-->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildThisFileDirectory)local.props" Condition="Exists('$(MSBuildThisFileDirectory)local.props')" />
+  <PropertyGroup>
+    <SbRoot>$(MSBuildThisFileDirectory)..\..\</SbRoot>
+    <SbBinDir>$(MSBuildThisFileDirectory)bin\$(Configuration)\</SbBinDir>
+    <SbObjDir>$(MSBuildThisFileDirectory)obj\$(Configuration)\</SbObjDir>
+    <SbGenDir>$(SbObjDir)gen\</SbGenDir>
+    <SbLuaJitDir>$(SbObjDir)luajit\</SbLuaJitDir>
+    <SbFirebirdDir>$(MSBuildThisFileDirectory)obj\firebird\</SbFirebirdDir>
+    <WithFirebird Condition="'$(WithFirebird)' == '' and ('$(FirebirdSrc)' != '' or '$(FirebirdInclude)' != '')">true</WithFirebird>
+    <WithFirebird Condition="'$(WithFirebird)' == ''">false</WithFirebird>
+  </PropertyGroup>
+</Project>
