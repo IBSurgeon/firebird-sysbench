@@ -45,6 +45,10 @@
 #ifdef HAVE_SYS_MMAN_H
 # include <sys/mman.h>
 #endif
+#ifdef _WIN32
+/* POSIX file functions for MSVC builds. Must be after the system headers. */
+# include "sb_win_io.h"
+#endif
 
 #include "sysbench.h"
 #include "crc32.h"
@@ -55,7 +59,7 @@
 
 /* Lengths of the checksum and the offset fields in a block */
 #define FILE_CHECKSUM_LENGTH sizeof(int)
-#define FILE_OFFSET_LENGTH sizeof(long)
+#define FILE_OFFSET_LENGTH sizeof(size_t)
 
 typedef int FILE_DESCRIPTOR;
 #define VALID_FILE(fd) (fd >= 0)
@@ -505,18 +509,25 @@ sb_event_t file_get_rnd_request(int thread_id)
   {
     if (req_performed % file_fsync_freq == 0)
     {
-      file_req->operation = FILE_OP_TYPE_FSYNC;  
-      file_req->file_id = fsynced_file;
+      file_req->operation = FILE_OP_TYPE_FSYNC;
       file_req->pos = 0;
       file_req->size = 0;
+
+      /*
+        Many threads come here at the same time. Without the lock two
+        threads can increment fsynced_file past num_files, and the test
+        stops with "Incorrect file id in request".
+      */
+      SB_THREAD_MUTEX_LOCK();
+      file_req->file_id = fsynced_file;
       fsynced_file++;
-      if (fsynced_file == num_files)
+      if (fsynced_file >= num_files)
       {
         fsynced_file = 0;
         is_dirty = 0;
       }
-
       SB_THREAD_MUTEX_UNLOCK();
+
       return sb_req;
     }
   }
@@ -554,7 +565,6 @@ retry:
   if (file_req->operation == FILE_OP_TYPE_WRITE) 
     is_dirty = 1;
 
-  SB_THREAD_MUTEX_UNLOCK();        
   return sb_req;
 }
 
@@ -859,6 +869,10 @@ static int convert_extra_flags(file_flags_t extra_flags, int *open_flags)
 #else
       log_text(LOG_FATAL,
                "--file-extra-flags=dsync is not supported on this platform.");
+#ifdef _WIN32
+      log_text(LOG_FATAL, "Windows has no flag with the meaning of O_DSYNC. "
+               "Use --file-extra-flags=sync (FILE_FLAG_WRITE_THROUGH).");
+#endif
       return 1;
 #endif
     }
@@ -1190,7 +1204,7 @@ int file_wait(int thread_id, long nreq)
   for (i = 0; i < nr; i++)
   {
     event = (struct io_event *)aio_ctxts[thread_id].events + i;
-    iocbp = (struct iocb *)(unsigned long)event->obj;
+    iocbp = (struct iocb *)(uintptr_t)event->obj;
     oper = (sb_aio_oper_t *)iocbp;
     switch (oper->type) {
     case FILE_OP_TYPE_FSYNC:
@@ -1742,7 +1756,7 @@ size_t sb_get_allocation_granularity(void)
 
 static void sb_free_memaligned(void *buf)
 {
-  free(buf);
+  sb_memalign_free(buf);
 }
 
 static FILE_DESCRIPTOR sb_open(const char *name)
@@ -1800,7 +1814,7 @@ void file_fill_buffer(unsigned char *buf, unsigned int len,
   *(int *)(void *)(buf + i) = (int)crc32(0, (unsigned char *)buf, len -
                                  (FILE_CHECKSUM_LENGTH + FILE_OFFSET_LENGTH));
   /* Store the offset */
-  *(long *)(void *)(buf + i + FILE_CHECKSUM_LENGTH) = offset;
+  *(size_t *)(void *)(buf + i + FILE_CHECKSUM_LENGTH) = offset;
 }
 
 
