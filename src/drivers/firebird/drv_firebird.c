@@ -38,7 +38,37 @@
 #include "sb_options.h"
 #include "db_driver.h"
 
-#define xfree(ptr) ({ if (ptr) free((void *)ptr); ptr = NULL; })
+#define xfree(ptr) do { if (ptr) free((void *) ptr); ptr = NULL; } while (0)
+
+#ifdef _MSC_VER
+/*
+  MSVC has no __sync builtins. The driver uses them on int counters and on
+  one long long counter.
+*/
+# include <intrin.h>
+# define __sync_bool_compare_and_swap(ptr, oldval, newval) \
+  (_InterlockedCompareExchange((volatile long *) (ptr), (newval), (oldval)) == \
+   (oldval))
+# define __sync_fetch_and_add(ptr, value) \
+  (sizeof(*(ptr)) == 8 ? \
+   _InterlockedExchangeAdd64((volatile __int64 *) (ptr), (value)) : \
+   _InterlockedExchangeAdd((volatile long *) (ptr), (long) (value)))
+# define __sync_sub_and_fetch(ptr, value) \
+  (_InterlockedExchangeAdd((volatile long *) (ptr), -(long) (value)) - \
+   (long) (value))
+#endif
+
+/* Default name of the Firebird client library */
+#ifdef _WIN32
+# define FB_CLIENT_LIB "fbclient.dll"
+# define FB_CLIENT_HINT \
+  "set --firebird-client=PATH or add the directory of fbclient.dll to PATH"
+#else
+# define FB_CLIENT_LIB "libfbclient.so"
+# define FB_CLIENT_HINT \
+  "set --firebird-client=PATH or LD_LIBRARY_PATH to the directory " \
+  "containing libfbclient.so"
+#endif
 
 #define MAX_COLUMN_LENGTH 512UL
 #define FB_DIALECT 3
@@ -80,8 +110,8 @@ static sb_arg_t firebird_drv_args[] =
   SB_OPT("firebird-user", "Firebird user", "SYSDBA", STRING),
   SB_OPT("firebird-password", "Firebird password", "masterkey", STRING),
   SB_OPT("firebird-client",
-         "Path to libfbclient.so to load at runtime (overrides default)",
-         "libfbclient.so", STRING),
+         "Path to " FB_CLIENT_LIB " to load at runtime (overrides default)",
+         FB_CLIENT_LIB, STRING),
   SB_OPT("firebird-select-mode",
          "How a prepared SELECT runs: auto (one-row execute; a cursor after "
          "it returns more than one row), singleton (always one-row execute), "
@@ -1419,9 +1449,7 @@ int firebird_drv_init(void)
   if (fb_dlhandle == NULL)
   {
     log_text(LOG_FATAL, "dlopen('%s') failed: %s", args.client, dlerror());
-    log_text(LOG_FATAL,
-             "set --firebird-client=PATH or LD_LIBRARY_PATH to the directory "
-             "containing libfbclient.so");
+    log_text(LOG_FATAL, FB_CLIENT_HINT);
     return 1;
   }
 
@@ -2013,6 +2041,61 @@ int firebird_drv_bind_result(db_stmt_t *stmt, db_bind_t *params, size_t len)
 }
 
 
+/* Store an integer value in a parameter. The size of the value in the input
+ * message comes from the type of the parameter, not from the type of the
+ * bound variable: the Lua API binds each integer as a BIGINT, and 8 bytes
+ * written to an INTEGER parameter overwrite its NULL flag and the bytes
+ * after it, also after the end of the buffer. */
+static void fb_set_int_param(fb_stmt_t *fbstmt, struct IStatus *st,
+                             unsigned idx, unsigned off, long long val)
+{
+  unsigned char *dst = fbstmt->in_buf + off;
+
+  switch (IMessageMetadata_getType(fbstmt->in_meta, st, idx) & ~1u)
+  {
+  case SQL_SHORT:
+  {
+    ISC_SHORT v = (ISC_SHORT)val;
+    memcpy(dst, &v, sizeof(v));
+    break;
+  }
+  case SQL_LONG:
+  {
+    ISC_LONG v = (ISC_LONG)val;
+    memcpy(dst, &v, sizeof(v));
+    break;
+  }
+  case SQL_INT64:
+  {
+    ISC_INT64 v = (ISC_INT64)val;
+    memcpy(dst, &v, sizeof(v));
+    break;
+  }
+  case SQL_FLOAT:
+  {
+    float v = (float)val;
+    memcpy(dst, &v, sizeof(v));
+    break;
+  }
+  case SQL_DOUBLE:
+  {
+    double v = (double)val;
+    memcpy(dst, &v, sizeof(v));
+    break;
+  }
+  default:
+  {
+    /* Another type: copy the low bytes, but stay inside the parameter */
+    ISC_INT64 v = (ISC_INT64)val;
+    unsigned len = IMessageMetadata_getLength(fbstmt->in_meta, st, idx);
+
+    memcpy(dst, &v, len < sizeof(v) ? len : sizeof(v));
+    break;
+  }
+  }
+}
+
+
 static void fb_set_param(fb_stmt_t *fbstmt, struct IStatus *st,
                          unsigned idx, db_bind_t *bind)
 {
@@ -2030,26 +2113,17 @@ static void fb_set_param(fb_stmt_t *fbstmt, struct IStatus *st,
   switch (bind->type)
   {
   case DB_TYPE_TINYINT:
+    fb_set_int_param(fbstmt, st, idx, off, *(char *)bind->buffer);
+    break;
   case DB_TYPE_SMALLINT:
-  {
-    short val = (bind->type == DB_TYPE_TINYINT)
-      ? (short)(*(char *)bind->buffer)
-      : *(short *)bind->buffer;
-    memcpy(fbstmt->in_buf + off, &val, sizeof(short));
+    fb_set_int_param(fbstmt, st, idx, off, *(short *)bind->buffer);
     break;
-  }
   case DB_TYPE_INT:
-  {
-    ISC_LONG val = *(int *)bind->buffer;
-    memcpy(fbstmt->in_buf + off, &val, sizeof(ISC_LONG));
+    fb_set_int_param(fbstmt, st, idx, off, *(int *)bind->buffer);
     break;
-  }
   case DB_TYPE_BIGINT:
-  {
-    ISC_INT64 val = *(long long *)bind->buffer;
-    memcpy(fbstmt->in_buf + off, &val, sizeof(ISC_INT64));
+    fb_set_int_param(fbstmt, st, idx, off, *(long long *)bind->buffer);
     break;
-  }
   case DB_TYPE_FLOAT:
   {
     float val = *(float *)bind->buffer;
