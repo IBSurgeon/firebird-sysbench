@@ -149,8 +149,10 @@ if ($FirebirdSrc -ne '') {
     Write-Host '  building cloop'
     Push-Location $work
     try {
+      # C++20: cloop of Firebird 6 uses std::format. _HAS_AUTO_PTR_ETC: cloop
+      # of Firebird 5 uses std::auto_ptr, which is not in C++17 and later.
       # cl.exe prints its messages to the standard output
-      $log = & cl.exe /nologo /EHsc /O2 /std:c++20 /W0 /D_CRT_SECURE_NO_WARNINGS "/Fe:$cloop" $sources
+      $log = & cl.exe /nologo /EHsc /O2 /std:c++20 /W0 /D_CRT_SECURE_NO_WARNINGS /D_HAS_AUTO_PTR_ETC=1 "/Fe:$cloop" $sources
       if ($LASTEXITCODE -ne 0) {
         $log | ForEach-Object { Write-Host "    $_" }
         throw 'Cannot compile cloop. Run the build from Visual Studio or from a Developer Command Prompt.'
