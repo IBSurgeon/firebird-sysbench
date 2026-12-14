@@ -289,9 +289,9 @@ SuperClassic thread-scaling, 1 → 128 threads, on `oltp_read_only` and
 Firebird, PostgreSQL and MariaDB servers plus a prebuilt sysbench runner and
 a results collector.
 
-**Windows native support (optional).** Firebird runs natively on Windows;
-whether the driver builds with MinGW or MSVC is untested. Windows users
-currently need WSL2.
+**Windows native support.** sysbench and the Firebird driver build with
+Microsoft Visual C++ (Visual Studio 2022 or later) as a native 64-bit
+program. See [docs/BUILDING_WINDOWS.md](docs/BUILDING_WINDOWS.md).
 
 ---
 

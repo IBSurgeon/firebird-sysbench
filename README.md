@@ -227,6 +227,7 @@ Writes, LINGER and wire encryption).
 | [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) | Implementation details |
 | [docs/DEV_ENVIRONMENT.md](docs/DEV_ENVIRONMENT.md) | Development machine setup |
 | [docs/BUILDING_FIREBIRD.md](docs/BUILDING_FIREBIRD.md) | Compiling Firebird from source |
+| [docs/BUILDING_WINDOWS.md](docs/BUILDING_WINDOWS.md) | Building on Windows with Visual Studio (MSVC) |
 
 ## Tests
 
