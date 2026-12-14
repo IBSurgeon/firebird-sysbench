@@ -119,3 +119,53 @@ jobs:
           export SBTEST_FIREBIRD_ARGS="--firebird-db=localhost:/tmp/sbtest_cram.fdb --firebird-user=SYSDBA --firebird-password=masterkey"
           export SBTEST_FB_BINDIR=/opt/firebird/bin/isql
           make test
+
+  build_windows:
+    runs-on: windows-2022
+    name: Build with MSVC (Visual Studio 2022)
+    env:
+      FIREBIRD_TAG: v5.0.4
+      FIREBIRD_KIT: Firebird-5.0.4.1812-0-windows-x64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      # The build makes firebird/fb_c_api.h from the Firebird sources: the
+      # Windows kits of Firebird do not have this header.
+      - name: Checkout Firebird sources
+        uses: actions/checkout@v4
+        with:
+          repository: FirebirdSQL/firebird
+          ref: ${{ env.FIREBIRD_TAG }}
+          path: firebird-src
+          sparse-checkout: |
+            extern/cloop/src/cloop
+            src/include/firebird
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@v2
+      - name: Build
+        shell: pwsh
+        run: >
+          msbuild builds\msvc\sysbench.sln -m -nologo -v:minimal
+          -p:Configuration=Release -p:Platform=x64
+          "-p:FirebirdSrc=${{ github.workspace }}\firebird-src"
+      - name: Sysbench version
+        run: builds\msvc\bin\Release\sysbench.exe --version
+      # The zip kit has the embedded engine: the test needs no server.
+      - name: Download Firebird
+        shell: pwsh
+        run: |
+          $url = "https://github.com/FirebirdSQL/firebird/releases/download/$env:FIREBIRD_TAG/$env:FIREBIRD_KIT.zip"
+          Invoke-WebRequest -Uri $url -OutFile firebird.zip
+          Expand-Archive firebird.zip -DestinationPath firebird-kit
+      - name: Smoke test
+        shell: pwsh
+        run: >
+          powershell -NoProfile -ExecutionPolicy Bypass -File builds\msvc\smoke.ps1
+          -Configuration Release -FirebirdHome "${{ github.workspace }}\firebird-kit"
+      - name: Upload sysbench
+        uses: actions/upload-artifact@v4
+        with:
+          name: sysbench-windows-x64
+          path: |
+            builds/msvc/bin/Release/sysbench.exe
+            builds/msvc/bin/Release/lua/
