@@ -162,6 +162,7 @@ jobs:
         run: >
           powershell -NoProfile -ExecutionPolicy Bypass -File builds\msvc\smoke.ps1
           -Configuration Release -FirebirdHome "${{ github.workspace }}\firebird-kit"
+          -WorkDir "${{ runner.temp }}\sysbench-smoke"
       - name: Upload sysbench
         uses: actions/upload-artifact@v4
         with:

@@ -41,7 +41,6 @@ function Invoke-Program([string] $Program, [string[]] $Arguments, [hashtable] $E
   foreach ($key in $Environment.Keys) { $info.EnvironmentVariables[$key] = $Environment[$key] }
 
   $process = [System.Diagnostics.Process]::Start($info)
-  if ($Environment.ContainsKey('__stdin')) { $process.StandardInput.Write($Environment['__stdin']) }
   $process.StandardInput.Close()
   $stderr = $process.StandardError.ReadToEndAsync()
   $stdout = $process.StandardOutput.ReadToEnd()
@@ -144,8 +143,12 @@ if ($FirebirdHome -ne '') {
 
   # No host in the connection string: fbclient.dll loads the engine into
   # the process. The embedded engine does not check the password.
-  $created = Invoke-Program $isql @('-q') @{ ISC_USER = 'SYSDBA'; __stdin = "create database '$database' page_size 8192;`n" }
-  if (-not (Test-Path $database)) { throw "Cannot create '$database':`n$($created.Text)" }
+  $createSql = Join-Path $WorkDir 'create.sql'
+  [System.IO.File]::WriteAllText($createSql, "create database '$database' page_size 8192;`n", (New-Object System.Text.ASCIIEncoding))
+  $created = Invoke-Program $isql @('-q', '-b', '-i', $createSql) @{ ISC_USER = 'SYSDBA' }
+  if (($created.Code -ne 0) -or -not (Test-Path $database)) {
+    throw "Cannot create '$database' (isql exit code $($created.Code)):`n$($created.Text)"
+  }
 
   $oltp = @('--db-driver=firebird', "--firebird-db=$database", "--firebird-client=$client", '--tables=2', '--table-size=2000')
   Test-Sysbench 'oltp_read_write prepare' (@('oltp_read_write') + $oltp + @('prepare')) "Creating a secondary index on 'sbtest2'"
