@@ -29,6 +29,10 @@
 # include <unistd.h>
 #endif
 
+#ifdef _WIN32
+# include <malloc.h>
+#endif
+
 #include "sb_util.h"
 #include "sb_logger.h"
 
@@ -41,7 +45,9 @@ void *sb_memalign(size_t size, size_t alignment)
 {
   void *buf;
 
-#ifdef HAVE_POSIX_MEMALIGN
+#ifdef _WIN32
+  buf = _aligned_malloc(size, alignment);
+#elif defined(HAVE_POSIX_MEMALIGN)
   int ret= posix_memalign(&buf, alignment, size);
   if (ret != 0)
     buf = NULL;
@@ -58,11 +64,24 @@ void *sb_memalign(size_t size, size_t alignment)
   return buf;
 }
 
+/* Release a buffer allocated with sb_memalign() */
+
+void sb_memalign_free(void *ptr)
+{
+#ifdef _WIN32
+  _aligned_free(ptr);
+#else
+  free(ptr);
+#endif
+}
+
 /* Get OS page size */
 
 size_t sb_getpagesize(void)
 {
-#ifdef _SC_PAGESIZE
+#ifdef _WIN32
+  return sb_win_page_size();
+#elif defined(_SC_PAGESIZE)
   return sysconf(_SC_PAGESIZE);
 #else
   return getpagesize();

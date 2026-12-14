@@ -439,7 +439,26 @@ void memory_report_cumulative(sb_stat_t *stat)
   sb_report_cumulative(stat);
 }
 
-#ifdef HAVE_LARGE_PAGES
+#if defined(HAVE_LARGE_PAGES) && defined(_WIN32)
+
+/* Allocate memory in large pages: the Windows analog of the HugeTLB pool */
+
+void * hugetlb_alloc(size_t size)
+{
+  unsigned long error;
+  void * const  ptr = sb_win_large_page_alloc(size, &error);
+
+  if (ptr == NULL)
+    log_text(LOG_FATAL,
+             "Failed to allocate %zu bytes in large pages: %s. "
+             "--memory-hugetlb needs the 'Lock pages in memory' privilege "
+             "(SeLockMemoryPrivilege) and enough free contiguous memory.",
+             size, sb_win_strerror(error));
+
+  return ptr;
+}
+
+#elif defined(HAVE_LARGE_PAGES)
 
 /* Allocate memory from HugeTLB pool */
 

@@ -116,6 +116,14 @@ int cpu_execute_event(sb_event_t *r, int thread_id)
       n++; 
   }
 
+#ifdef _MSC_VER
+  /*
+    The result is not used, and MSVC removes the whole loop as dead code.
+    A volatile read of the result keeps the computation.
+  */
+  (void) *(volatile unsigned long long *) &n;
+#endif
+
   return 0;
 }
 

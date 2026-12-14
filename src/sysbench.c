@@ -89,6 +89,18 @@
 #define SB_BACKGROUND_THREAD_ID sb_globals.threads
 
 /* General options */
+/*
+  Default stack size of a worker thread. On Windows it is the default stack
+  size of the OS: 64K is too small there for the client libraries that run
+  in the worker threads (the embedded Firebird engine fails with a stack
+  overflow). Windows reserves this address range and commits pages on demand.
+*/
+#ifdef _WIN32
+# define SB_THREAD_STACK_SIZE_DEFAULT "1M"
+#else
+# define SB_THREAD_STACK_SIZE_DEFAULT "64K"
+#endif
+
 sb_arg_t general_args[] =
 {
   SB_OPT("threads", "number of threads to use", "1", INT),
@@ -100,7 +112,8 @@ sb_arg_t general_args[] =
   SB_OPT("forced-shutdown",
          "number of seconds to wait after the --time limit before forcing "
          "shutdown, or 'off' to disable", "off", STRING),
-  SB_OPT("thread-stack-size", "size of stack per thread", "64K", SIZE),
+  SB_OPT("thread-stack-size", "size of stack per thread",
+         SB_THREAD_STACK_SIZE_DEFAULT, SIZE),
   SB_OPT("thread-init-timeout", "wait time in seconds for worker threads to initialize", "30", INT),
   SB_OPT("rate", "average transactions rate. 0 for unlimited rate", "0", INT),
   SB_OPT("report-interval", "periodically report intermediate statistics with "
@@ -142,11 +155,11 @@ static sb_barrier_t report_barrier;
 /* structures to handle queue of events, needed for tx_rate mode */
 static pthread_mutex_t    queue_mutex;
 static pthread_cond_t     queue_cond;
-static uint64_t           queue_array[MAX_QUEUE_LEN] CK_CC_CACHELINE;
-static ck_ring_buffer_t   queue_ring_buffer[MAX_QUEUE_LEN] CK_CC_CACHELINE;
-static ck_ring_t          queue_ring CK_CC_CACHELINE;
+static CK_CC_CACHELINE uint64_t           queue_array[MAX_QUEUE_LEN];
+static CK_CC_CACHELINE ck_ring_buffer_t   queue_ring_buffer[MAX_QUEUE_LEN];
+static CK_CC_CACHELINE ck_ring_t          queue_ring;
 
-static int report_thread_created CK_CC_CACHELINE;
+static CK_CC_CACHELINE int report_thread_created;
 static int checkpoints_thread_created;
 static int eventgen_thread_created;
 
@@ -157,11 +170,11 @@ static sb_timer_t *timers;
 static sb_timer_t *timers_copy;
 
 /* Global execution timer */
-sb_timer_t      sb_exec_timer CK_CC_CACHELINE;
+CK_CC_CACHELINE sb_timer_t      sb_exec_timer;
 
 /* timers for intermediate/checkpoint reports */
-sb_timer_t sb_intermediate_timer CK_CC_CACHELINE;
-sb_timer_t sb_checkpoint_timer   CK_CC_CACHELINE;
+CK_CC_CACHELINE sb_timer_t sb_intermediate_timer;
+CK_CC_CACHELINE sb_timer_t sb_checkpoint_timer;
 
 TLS int sb_tls_thread_id;
 
@@ -1440,6 +1453,10 @@ int main(int argc, char *argv[])
   sb_test_t *test = NULL;
   int rc;
 
+#ifdef _WIN32
+  sb_win_init();
+#endif
+
   sb_globals.argc = argc;
   sb_globals.argv = malloc(argc * sizeof(char *));
   memcpy(sb_globals.argv, argv, argc * sizeof(char *));
@@ -1598,8 +1615,8 @@ end:
 
   sb_thread_done();
 
-  free(timers);
-  free(timers_copy);
+  sb_memalign_free(timers);
+  sb_memalign_free(timers_copy);
 
   free(sb_globals.argv);
 

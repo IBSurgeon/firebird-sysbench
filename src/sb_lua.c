@@ -61,7 +61,7 @@
 #define REPORT_INTERMEDIATE_HOOK "report_intermediate"
 #define REPORT_CUMULATIVE_HOOK "report_cumulative"
 
-#define xfree(ptr) ({ if ((ptr) != NULL) free((void *) ptr); ptr = NULL; })
+#define xfree(ptr) do { if ((ptr) != NULL) free((void *) ptr); ptr = NULL; } while (0)
 
 /* Interpreter context */
 
@@ -96,11 +96,11 @@ int sb_lua_set_test_args(sb_arg_t *, size_t);
 
 /* Lua interpreter states */
 
-static lua_State **states CK_CC_CACHELINE;
+static CK_CC_CACHELINE lua_State **states;
 
-static sb_test_t sbtest CK_CC_CACHELINE;
+static CK_CC_CACHELINE sb_test_t sbtest;
 
-static TLS sb_lua_ctxt_t tls_lua_ctxt CK_CC_CACHELINE;
+static TLS CK_CC_CACHELINE sb_lua_ctxt_t tls_lua_ctxt;
 
 /* List of pre-loaded internal scripts */
 static internal_script_t internal_scripts[] = {
@@ -529,6 +529,10 @@ static void sb_lua_set_paths(lua_State *L)
   lua_pushliteral(L, "./src/lua/?.lua;");
 
   const char *home = getenv("HOME");
+#ifdef _WIN32
+  if (home == NULL)
+    home = getenv("USERPROFILE");
+#endif
   if (home != NULL)
   {
     lua_pushstring(L, home);
@@ -541,9 +545,19 @@ static void sb_lua_set_paths(lua_State *L)
     lua_pushliteral(L, "/.luarocks/share/lua/?/init.lua;");
   }
 
+#ifdef _WIN32
+  /*
+    There is no fixed installation prefix on Windows: look for scripts
+    relative to the directory of sysbench.exe.
+  */
+  const char *exe_dir = sb_win_exe_dir();
+  lua_pushfstring(L, "%s\\?.lua;%s\\lua\\?.lua;%s\\..\\share\\sysbench\\?.lua;",
+                  exe_dir, exe_dir, exe_dir);
+#else
   lua_pushliteral(L, "/usr/local/share/lua/5.1/?.lua;");
   lua_pushliteral(L, "/usr/share/lua/5.1/?.lua;");
   lua_pushliteral(L, DATADIR "/?.lua;");
+#endif
 
   lua_concat(L, lua_gettop(L) - top);
 
@@ -567,9 +581,13 @@ static void sb_lua_set_paths(lua_State *L)
     lua_pushliteral(L, "/.luarocks/lib/lua/?" DLEXT ";");
   }
 
+#ifdef _WIN32
+  lua_pushfstring(L, "%s\\?" DLEXT ";%s\\lib\\?" DLEXT ";", exe_dir, exe_dir);
+#else
   lua_pushliteral(L, "/usr/local/lib/lua/5.1/?" DLEXT ";");
   lua_pushliteral(L, "/usr/lib/lua/5.1/?" DLEXT ";");
   lua_pushliteral(L, LIBDIR ";");
+#endif
 
   lua_concat(L, lua_gettop(L) - top);
 

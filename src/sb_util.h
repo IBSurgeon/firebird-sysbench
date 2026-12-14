@@ -46,7 +46,9 @@
 # define SB_ATTRIBUTE_UNUSED
 #endif
 
-#if defined(__MACH__)
+#if defined(_WIN32)
+# define DLEXT ".dll"
+#elif defined(__MACH__)
 # define DLEXT ".dylib"
 #else
 # define DLEXT ".so"
@@ -112,6 +114,12 @@
   specified alignment.
 */
 void *sb_memalign(size_t size, size_t alignment);
+
+/*
+  Release a buffer allocated with sb_memalign(). On Windows aligned buffers
+  come from _aligned_malloc() and free() must not be used for them.
+*/
+void sb_memalign_free(void *ptr);
 
 /* Get OS page size */
 size_t sb_getpagesize(void);

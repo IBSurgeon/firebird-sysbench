@@ -46,7 +46,7 @@
 #define ROWS_BEFORE_COMMIT 1000
 
 /* Global variables */
-db_globals_t db_globals CK_CC_CACHELINE;
+CK_CC_CACHELINE db_globals_t db_globals;
 
 static sb_list_t        drivers;          /* list of available DB drivers */
 
@@ -69,18 +69,20 @@ static int db_bulk_do_insert(db_conn_t *, int);
 static void db_reset_stats(void);
 static int db_free_results_int(db_conn_t *con);
 
+/* Default value of the --db-driver option */
+#ifdef USE_MYSQL
+# define DB_DRIVER_DEFAULT "mysql"
+#else
+# define DB_DRIVER_DEFAULT NULL
+#endif
+
 /* DB layer arguments */
 
 static sb_arg_t db_args[] =
 {
   SB_OPT("db-driver", "specifies database driver to use "
          "('help' to get list of available drivers)",
-#ifdef USE_MYSQL
-         "mysql",
-#else
-         NULL,
-#endif
-         STRING),
+         DB_DRIVER_DEFAULT, STRING),
   SB_OPT("db-ps-mode", "prepared statements usage mode {auto, disable}", "auto",
          STRING),
   SB_OPT("db-debug", "print database-specific debug information", "off", BOOL),
@@ -802,8 +804,8 @@ void db_done(void)
 
   if (db_globals.debug)
   {
-    free(exec_timers);
-    free(fetch_timers);
+    sb_memalign_free(exec_timers);
+    sb_memalign_free(fetch_timers);
 
     exec_timers = fetch_timers = NULL;
   }
